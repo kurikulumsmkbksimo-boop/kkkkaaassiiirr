@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -401,6 +402,11 @@ fun PromoPosterImage(
 ) {
     val trimmed = posterUrl.trim()
     val dataUriBitmap = remember(trimmed) { decodeImageDataUriBitmap(trimmed) }
+    val imageModifier = if (contentScale == ContentScale.FillWidth) {
+        Modifier.fillMaxWidth().wrapContentHeight()
+    } else {
+        Modifier.fillMaxSize()
+    }
     Box(
         modifier = modifier.background(SlateBackground),
         contentAlignment = Alignment.Center
@@ -411,7 +417,7 @@ fun PromoPosterImage(
                     bitmap = dataUriBitmap,
                     contentDescription = contentDescription,
                     contentScale = contentScale,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = imageModifier
                 )
             }
             trimmed.isNotBlank() && !trimmed.startsWith("data:", ignoreCase = true) -> {
@@ -419,16 +425,23 @@ fun PromoPosterImage(
                     model = trimmed,
                     contentDescription = contentDescription,
                     contentScale = contentScale,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = imageModifier
                 )
             }
             else -> {
-                Icon(
-                    imageVector = Icons.Default.LocalOffer,
-                    contentDescription = contentDescription,
-                    tint = PrimaryBlue,
-                    modifier = Modifier.size(36.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocalOffer,
+                        contentDescription = contentDescription,
+                        tint = PrimaryBlue,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
             }
         }
     }
@@ -681,7 +694,11 @@ fun CoinPromoBannerSection(
         }
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val cardWidth = if (promoPackages.size == 1) maxWidth else (maxWidth * 0.86f).coerceAtMost(340.dp)
+            val cardWidth = if (promoPackages.size == 1) {
+                maxWidth.coerceAtMost(480.dp)
+            } else {
+                (maxWidth * 0.86f).coerceAtMost(360.dp)
+            }
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -703,28 +720,16 @@ fun CoinPromoBannerSection(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(140.dp)
+                                    .wrapContentHeight()
                                     .background(SlateBackground)
                             ) {
                                 PromoPosterImage(
                                     posterUrl = pkg.promoPosterUrl,
                                     contentDescription = "Banner Promo ${pkg.name}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
+                                    contentScale = ContentScale.FillWidth,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .align(Alignment.BottomCenter)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(
-                                                    Color.Transparent,
-                                                    Color.Black.copy(alpha = 0.45f)
-                                                )
-                                            )
-                                        )
-                                        .height(40.dp)
+                                        .wrapContentHeight()
                                 )
                                 Surface(
                                     color = DangerRed,
@@ -798,181 +803,111 @@ fun DashboardPromoMarqueeBanner(
     onSelectPromo: (CoinPackage) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val promoPackages = remember(packages) {
-        packages.filter { isPromoBannerEligible(it) }
-    }
-    if (promoPackages.isEmpty()) return
-
-    var containerWidthPx by remember { mutableIntStateOf(0) }
-    var cycleWidthPx by remember { mutableIntStateOf(0) }
-    val durationMs = remember(promoPackages.size) {
-        (promoPackages.size * 5800).coerceIn(7500, 26000)
-    }
-    val infiniteTransition = rememberInfiniteTransition(label = "promo_marquee")
-    val progress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "promo_marquee_progress"
-    )
-
-    Surface(
-        color = PureWhite,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.22f)),
-        shadowElevation = 1.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("coin_promo_banner_section")
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 5.dp)
-                .height(60.dp)
-                .clipToBounds()
-                .onSizeChanged { containerWidthPx = it.width },
-            contentAlignment = Alignment.CenterStart
-        ) {
-            // Hidden single-cycle measurement row
-            Row(
-                modifier = Modifier
-                    .onSizeChanged { cycleWidthPx = it.width }
-                    .graphicsLayer { alpha = 0f },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                promoPackages.forEach { pkg ->
-                    PromoPosterMarqueeItem(pkg = pkg, onClick = {})
-                    Spacer(Modifier.width(10.dp))
-                }
-            }
-
-            if (cycleWidthPx > 0) {
-                val shiftPx = progress * cycleWidthPx
-                val minRepeatCount = ((containerWidthPx / cycleWidthPx) + 2).coerceAtLeast(2)
-                // Render copies moving continuously left-to-right (+X)
-                for (copyIdx in -1 until minRepeatCount) {
-                    val startOffset = shiftPx + (copyIdx * cycleWidthPx)
-                    if (startOffset < containerWidthPx && startOffset + cycleWidthPx > 0f) {
-                        Row(
-                            modifier = Modifier.graphicsLayer { translationX = startOffset },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            promoPackages.forEach { pkg ->
-                                PromoPosterMarqueeItem(
-                                    pkg = pkg,
-                                    onClick = { onSelectPromo(pkg) },
-                                    testTag = if (copyIdx == 0) "coin_promo_banner_card_${pkg.id}" else null
-                                )
-                                Spacer(Modifier.width(10.dp))
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    promoPackages.forEach { pkg ->
-                        PromoPosterMarqueeItem(
-                            pkg = pkg,
-                            onClick = { onSelectPromo(pkg) },
-                            testTag = "coin_promo_banner_card_${pkg.id}"
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                }
-            }
+    val singlePromo = remember(packages) {
+        packages.firstOrNull { isPromoBannerEligible(it) }
+    } ?: return
+    val dynPrice = remember(singlePromo) { computeDynamicPackagePrice(singlePromo) }
+    val priceLabel = if (dynPrice.isNego) "Penawaran Spesial • Nego WA" else Formatters.rupiah(dynPrice.finalPrice)
+    val badgeText = if (singlePromo.discountPercent > 0.0 && !dynPrice.isNego) {
+        val pct = if (singlePromo.discountPercent % 1.0 == 0.0) {
+            singlePromo.discountPercent.toInt().toString()
+        } else {
+            singlePromo.discountPercent.toString()
         }
-    }
-}
-
-@Composable
-private fun PromoPosterMarqueeItem(
-    pkg: CoinPackage,
-    onClick: () -> Unit,
-    testTag: String? = null
-) {
-    val dynPrice = remember(pkg) { computeDynamicPackagePrice(pkg) }
-    val priceLabel = if (dynPrice.isNego) "Nego WA" else Formatters.rupiah(dynPrice.finalPrice)
-    val badgeText = if (pkg.discountPercent > 0.0 && !dynPrice.isNego) {
-        val pct = if (pkg.discountPercent % 1.0 == 0.0) pkg.discountPercent.toInt().toString() else pkg.discountPercent.toString()
-        "PROMO -$pct%"
+        "PROMO • DISKON $pct%"
     } else {
-        "PROMO"
+        "PROMO SPESIAL"
     }
 
-    Surface(
-        color = SlateBackground,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.85f)),
-        modifier = Modifier
-            .width(168.dp)
-            .height(58.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            PromoPosterImage(
-                posterUrl = pkg.promoPosterUrl,
-                contentDescription = "Banner Promo ${pkg.name}",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = PureWhite),
+            border = BorderStroke(1.2.dp, PrimaryBlue.copy(alpha = 0.3f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier
+                .widthIn(max = 500.dp)
+                .fillMaxWidth()
+                .testTag("coin_promo_banner_section")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSelectPromo(singlePromo) }
+                    .testTag("coin_promo_banner_card_${singlePromo.id}")
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(26.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
-                        )
-                    )
-            )
-            Surface(
-                color = DangerRed,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
+                    .wrapContentHeight()
+                    .background(SlateBackground)
             ) {
-                Text(
-                    text = badgeText,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = PureWhite,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                PromoPosterImage(
+                    posterUrl = singlePromo.promoPosterUrl,
+                    contentDescription = "Poster Promo ${singlePromo.name}",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
                 )
+                Surface(
+                    color = DangerRed,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PureWhite,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = pkg.name,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PureWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = priceLabel,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = WarningAmberContainer,
-                    maxLines = 1
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = singlePromo.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SlateTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = priceLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (dynPrice.isNego) DangerRed else PrimaryBlue
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = PrimaryBlueContainer,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "Lihat Paket",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlueDark,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
+        }
         }
     }
 }

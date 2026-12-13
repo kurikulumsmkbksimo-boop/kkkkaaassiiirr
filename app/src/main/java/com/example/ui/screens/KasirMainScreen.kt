@@ -12,10 +12,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +71,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -78,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,11 +98,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.CoinPackage
 import com.example.domain.model.DashboardQuickMenu
 import com.example.domain.model.isPromoBannerEligible
-import com.example.ui.components.CashFlowBottomSheet
+import com.example.ui.components.AdaptiveCenteredPane
 import com.example.ui.components.CoinLetterBadge
 import com.example.ui.components.CoinPromoPosterDialog
 import com.example.ui.components.HeaderCoinSummaryChip
@@ -113,22 +120,16 @@ import com.example.ui.theme.PrimaryBlueContainer
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SlateBackground
 import com.example.ui.theme.SlateBorder
-import com.example.ui.theme.SlateTextMuted
 import com.example.ui.theme.SlateTextPrimary
 import com.example.ui.theme.SlateTextSecondary
-import com.example.ui.theme.SuccessGreen
 import com.example.ui.viewmodel.KasirViewModel
-import com.example.util.Formatters
 import kotlinx.coroutines.launch
 
 private enum class KasirPage(val label: String, val shortLabel: String = label) {
     DASHBOARD("Dashboard"),
     POS("Transaksi"),
     PRODUK("Produk"),
-    DISKON("Pengaturan Diskon", "Diskon"),
     PESANAN("Daftar Pesanan", "Pesanan"),
-    RIWAYAT("Riwayat"),
-    KAS("Arus Kas", "Kas"),
     AI_PRODUK("AI Produk"),
     GUDANG("Gudang"),
     PELANGGAN("Pelanggan"),
@@ -170,6 +171,10 @@ fun KasirMainScreen(
     var showTutupKasirDialog by remember { mutableStateOf(false) }
     var activePromoDialogPackage by remember { mutableStateOf<CoinPackage?>(null) }
     var sessionShownPromoIds by remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshCoinStatus(silent = true)
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { message ->
@@ -231,7 +236,8 @@ fun KasirMainScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val isTabletWidth = maxWidth >= 600.dp
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !isCheckoutOpen,
@@ -282,10 +288,7 @@ fun KasirMainScreen(
                     Triple(KasirPage.DASHBOARD, Icons.Default.Dashboard, "kasir_drawer_dashboard"),
                     Triple(KasirPage.POS, Icons.Default.PointOfSale, "kasir_drawer_pos"),
                     Triple(KasirPage.PRODUK, Icons.Default.Inventory2, "kasir_drawer_produk"),
-                    Triple(KasirPage.DISKON, Icons.Default.LocalOffer, "kasir_drawer_diskon"),
                     Triple(KasirPage.PESANAN, Icons.Default.ReceiptLong, "kasir_drawer_pesanan"),
-                    Triple(KasirPage.RIWAYAT, Icons.Default.History, "kasir_drawer_riwayat"),
-                    Triple(KasirPage.KAS, Icons.Default.AccountBalanceWallet, "kasir_drawer_kas"),
                     Triple(KasirPage.AI_PRODUK, Icons.Default.AutoAwesome, "kasir_drawer_ai_produk"),
                     Triple(KasirPage.GUDANG, Icons.Default.LocalShipping, "kasir_drawer_gudang"),
                     Triple(KasirPage.PELANGGAN, Icons.Default.People, "kasir_drawer_pelanggan"),
@@ -350,9 +353,76 @@ fun KasirMainScreen(
             }
         }
     ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isTabletWidth && !isCheckoutOpen) {
+                NavigationRail(
+                    containerColor = PureWhite,
+                    header = {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .testTag("kasir_hamburger_button")
+                        ) {
+                            Icon(Icons.Default.Menu, contentDescription = "Menu Karyawan Lengkap")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .testTag("kasir_tablet_navigation_rail")
+                ) {
+                    val railItems = listOf(
+                        Triple(KasirPage.DASHBOARD, Icons.Default.Dashboard, "kasir_rail_dashboard"),
+                        Triple(KasirPage.POS, Icons.Default.PointOfSale, "kasir_rail_pos"),
+                        Triple(KasirPage.PRODUK, Icons.Default.Inventory2, "kasir_rail_produk"),
+                        Triple(KasirPage.PESANAN, Icons.Default.ReceiptLong, "kasir_rail_pesanan"),
+                        Triple(KasirPage.PELANGGAN, Icons.Default.People, "kasir_rail_pelanggan"),
+                        Triple(KasirPage.PUSAT_COIN, Icons.Default.MonetizationOn, "kasir_rail_coin")
+                    )
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        railItems.forEach { (tab, icon, tag) ->
+                            NavigationRailItem(
+                                selected = selectedPage == tab,
+                                onClick = { selectedPage = tab },
+                                icon = {
+                                    if (tab == KasirPage.PUSAT_COIN) {
+                                        CoinLetterBadge(sizeDp = 22)
+                                    } else {
+                                        Icon(icon, contentDescription = tab.label)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.shortLabel,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = PrimaryBlue,
+                                    selectedTextColor = PrimaryBlue,
+                                    indicatorColor = PrimaryBlueContainer
+                                ),
+                                modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+                }
+                VerticalDivider(color = SlateBorder, modifier = Modifier.fillMaxHeight())
+            }
         Scaffold(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             containerColor = SlateBackground,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 Surface(
                     color = PureWhite,
@@ -363,7 +433,7 @@ fun KasirMainScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .heightIn(min = 56.dp)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = if (isTabletWidth) 12.dp else 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -374,7 +444,7 @@ fun KasirMainScreen(
                                 IconButton(onClick = { isCheckoutOpen = false }) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali ke Transaksi")
                                 }
-                            } else {
+                            } else if (!isTabletWidth) {
                                 IconButton(
                                     onClick = {
                                         scope.launch {
@@ -446,7 +516,7 @@ fun KasirMainScreen(
                 }
             },
             bottomBar = {
-                if (!isCheckoutOpen) {
+                if (!isCheckoutOpen && !isTabletWidth) {
                     Column {
                         HorizontalDivider(color = SlateBorder.copy(alpha = 0.7f))
                         NavigationBar(containerColor = PureWhite, tonalElevation = 0.dp) {
@@ -454,8 +524,7 @@ fun KasirMainScreen(
                                 Triple(KasirPage.DASHBOARD, Icons.Default.Dashboard, "kasir_tab_dashboard"),
                                 Triple(KasirPage.POS, Icons.Default.PointOfSale, "kasir_tab_pos"),
                                 Triple(KasirPage.PRODUK, Icons.Default.Inventory2, "kasir_tab_produk"),
-                                Triple(KasirPage.PESANAN, Icons.Default.ReceiptLong, "kasir_tab_pesanan"),
-                                Triple(KasirPage.RIWAYAT, Icons.Default.History, "kasir_tab_riwayat")
+                                Triple(KasirPage.PESANAN, Icons.Default.ReceiptLong, "kasir_tab_pesanan")
                             )
                             items.forEach { (tab, icon, tag) ->
                                 NavigationBarItem(
@@ -538,10 +607,8 @@ fun KasirMainScreen(
                                         DashboardQuickMenu.POS -> selectedPage = KasirPage.POS
                                         DashboardQuickMenu.PRODUK -> selectedPage = KasirPage.PRODUK
                                         DashboardQuickMenu.GUDANG -> selectedPage = KasirPage.GUDANG
-                                        DashboardQuickMenu.DISKON -> selectedPage = KasirPage.DISKON
                                         DashboardQuickMenu.AI_PRODUK -> selectedPage = KasirPage.AI_PRODUK
                                         DashboardQuickMenu.PESANAN -> selectedPage = KasirPage.PESANAN
-                                        DashboardQuickMenu.RIWAYAT -> selectedPage = KasirPage.RIWAYAT
                                         DashboardQuickMenu.PELANGGAN -> selectedPage = KasirPage.PELANGGAN
                                         DashboardQuickMenu.GENERATE_BARCODE -> selectedPage = KasirPage.QR_CODE
                                         DashboardQuickMenu.RETUR_PENJUALAN -> selectedPage = KasirPage.RETUR
@@ -555,28 +622,44 @@ fun KasirMainScreen(
                                 viewModel = viewModel,
                                 onNavigateToCheckout = { isCheckoutOpen = true }
                             )
-                            KasirPage.PRODUK -> ProductManagementScreen(
-                                viewModel = viewModel,
-                                readOnly = false
-                            )
-                            KasirPage.DISKON -> DiscountManagementScreen(viewModel = viewModel)
-                            KasirPage.PESANAN -> PendingOrdersScreen(viewModel = viewModel)
-                            KasirPage.RIWAYAT -> TransactionHistoryScreen(viewModel = viewModel)
-                            KasirPage.KAS -> KasirCashFlowScreen(viewModel = viewModel)
-                            KasirPage.AI_PRODUK -> AiProductScreen(
-                                viewModel = viewModel,
-                                onProductAdded = { selectedPage = KasirPage.PRODUK }
-                            )
-                            KasirPage.GUDANG -> WarehouseScreen(viewModel = viewModel)
-                            KasirPage.PELANGGAN -> CustomerManagementScreen(viewModel = viewModel)
-                            KasirPage.RETUR -> SalesReturnScreen(viewModel = viewModel)
-                            KasirPage.QR_CODE -> BarcodeGeneratorScreen(viewModel = viewModel)
-                            KasirPage.SCANNER -> ScannerConfigAndTesterView(viewModel = viewModel)
-                            KasirPage.PUSAT_COIN -> PusatCoinScreen(viewModel = viewModel)
+                            KasirPage.PRODUK -> AdaptiveCenteredPane {
+                                ProductManagementScreen(
+                                    viewModel = viewModel,
+                                    readOnly = false
+                                )
+                            }
+                            KasirPage.PESANAN -> AdaptiveCenteredPane {
+                                PendingOrdersScreen(viewModel = viewModel)
+                            }
+                            KasirPage.AI_PRODUK -> AdaptiveCenteredPane {
+                                AiProductScreen(
+                                    viewModel = viewModel,
+                                    onProductAdded = { selectedPage = KasirPage.PRODUK }
+                                )
+                            }
+                            KasirPage.GUDANG -> AdaptiveCenteredPane {
+                                WarehouseScreen(viewModel = viewModel)
+                            }
+                            KasirPage.PELANGGAN -> AdaptiveCenteredPane {
+                                CustomerManagementScreen(viewModel = viewModel)
+                            }
+                            KasirPage.RETUR -> AdaptiveCenteredPane {
+                                SalesReturnScreen(viewModel = viewModel)
+                            }
+                            KasirPage.QR_CODE -> AdaptiveCenteredPane {
+                                BarcodeGeneratorScreen(viewModel = viewModel)
+                            }
+                            KasirPage.SCANNER -> AdaptiveCenteredPane {
+                                ScannerConfigAndTesterView(viewModel = viewModel)
+                            }
+                            KasirPage.PUSAT_COIN -> AdaptiveCenteredPane {
+                                PusatCoinScreen(viewModel = viewModel)
+                            }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -584,6 +667,14 @@ fun KasirMainScreen(
             message = welcomeTopPopup,
             onDismiss = { viewModel.dismissWelcomeTopPopup() },
             modifier = Modifier.align(Alignment.TopCenter)
+        )
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .zIndex(25f)
         )
     } // end root Box
 
@@ -655,107 +746,6 @@ fun KasirMainScreen(
                     phone = phone,
                     receiptNote = receiptNote
                 )
-            }
-        )
-    }
-}
-
-@Composable
-private fun KasirCashFlowScreen(viewModel: KasirViewModel) {
-    val cashFlows by viewModel.cashFlows.collectAsStateWithLifecycle()
-    var showSheet by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SlateBackground)
-    ) {
-        Surface(color = PureWhite, shadowElevation = 2.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("Kas Masuk & Keluar", style = MaterialTheme.typography.titleMedium)
-                    Text("Operasional harian karyawan", style = MaterialTheme.typography.bodySmall, color = SlateTextSecondary)
-                }
-                Button(
-                    onClick = { showSheet = true },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
-                    modifier = Modifier.height(48.dp).testTag("kasir_add_cashflow_button")
-                ) {
-                    Icon(Icons.Default.AddCard, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Catat Kas")
-                }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (cashFlows.isEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = PureWhite),
-                        border = BorderStroke(1.dp, SlateBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Belum ada riwayat kas masuk atau kas keluar.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SlateTextMuted,
-                            modifier = Modifier.padding(20.dp)
-                        )
-                    }
-                }
-            } else {
-                items(cashFlows, key = { it.idKas }) { kas ->
-                    val isMasuk = kas.jenisTransaksi.equals("Masuk", true)
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = PureWhite),
-                        border = BorderStroke(1.dp, SlateBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(kas.keterangan, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "${kas.tanggal} ${kas.waktu} • ${kas.metode} • ${kas.inputOleh}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SlateTextSecondary
-                                )
-                            }
-                            Text(
-                                text = "${if (isMasuk) "+" else "-"}${Formatters.rupiah(kas.nominal)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isMasuk) SuccessGreen else DangerRed
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showSheet) {
-        CashFlowBottomSheet(
-            onDismiss = { showSheet = false },
-            onSave = { metode, nominal, jenis, tanggal, waktu, keterangan ->
-                viewModel.addCashFlow(metode, nominal, jenis, tanggal, waktu, keterangan) {
-                    showSheet = false
-                }
             }
         )
     }

@@ -285,9 +285,9 @@ class AiProductGenerator(
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 
@@ -399,12 +399,27 @@ class AiProductGenerator(
         val raw = fullErrorChainMessage(err)
         val lower = raw.lowercase()
         val detail = raw.take(160).takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val isGenuineNetworkDrop = err is java.net.UnknownHostException ||
+            err is java.net.ConnectException ||
+            err is java.net.NoRouteToHostException ||
+            err is javax.net.ssl.SSLException ||
+            "unable to resolve host" in lower ||
+            "failed to connect" in lower ||
+            "network is unreachable" in lower ||
+            "connection reset" in lower ||
+            "broken pipe" in lower ||
+            "no address associated with hostname" in lower
         return when {
-            err is TimeoutCancellationException || err is RequestTimeoutException || "timeout" in lower || "deadline exceeded" in lower -> {
+            err is TimeoutCancellationException ||
+                err is RequestTimeoutException ||
+                err is java.net.SocketTimeoutException ||
+                "timeout" in lower ||
+                "timed out" in lower ||
+                "deadline exceeded" in lower -> {
                 if (isImageStep) {
-                    "Waktu pembuatan foto AI habis. Periksa koneksi internet Anda lalu tekan Buat Foto / Buat Ulang."
+                    "Waktu pembuatan foto AI habis. Coba tekan Buat Foto / Buat Ulang lagi."
                 } else {
-                    "Waktu pembuatan detail produk AI habis. Periksa koneksi internet Anda lalu coba lagi."
+                    "Waktu pembuatan detail produk AI habis. Silakan coba lagi."
                 }
             }
             "app check" in lower || "403" in lower || "attestation" in lower || "forbidden" in lower || "permission_denied" in lower -> {
@@ -431,11 +446,14 @@ class AiProductGenerator(
                     "Kuota AI sementara penuh (429/Quota)$detail"
                 }
             }
-            "ai_proxy_not_configured" in lower || "belum dikonfigurasi" in lower -> {
-                "Layanan AI belum dikonfigurasi. Isi gemini_api_key di api/config.php server atau GEMINI_API_KEY di panel Secrets."
+            "ai_proxy_not_configured" in lower || "belum dikonfigurasi" in lower || PrivateApiClient.isMissingOptionalResourceError(err) -> {
+                "Layanan AI belum dikonfigurasi. Isi GEMINI_API_KEY di panel Secrets AI Studio atau gemini_api_key di api/config.php server$detail"
             }
-            "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower || err is java.io.IOException -> {
-                "Koneksi internet tidak stabil atau terputus saat menghubungi layanan AI."
+            isGenuineNetworkDrop -> {
+                "Koneksi internet tidak stabil atau terputus saat menghubungi layanan AI$detail"
+            }
+            "not found" in lower || "404" in lower -> {
+                "Model atau endpoint foto AI tidak tersedia$detail"
             }
             raw.isNotBlank() -> raw
             else -> if (isImageStep) "Gagal membuat foto produk AI." else "Gagal membuat detail produk AI."
@@ -773,8 +791,13 @@ class AiProductGenerator(
                 throw e
             } catch (e: Exception) {
                 if (isProxyRateLimitError(e)) throw e
-                proxyErr = e
-                Log.w(TAG, "Backend AI image proxy failed, checking local fallback", e)
+                val apiErr = e as? PrivateApiException
+                val isUnconfiguredProxy = PrivateApiClient.isMissingOptionalResourceError(e) ||
+                    apiErr?.errorCode.equals("AI_PROXY_NOT_CONFIGURED", ignoreCase = true)
+                if (!isUnconfiguredProxy) {
+                    proxyErr = e
+                }
+                Log.w(TAG, "Backend AI image proxy failed (unconfigured=$isUnconfiguredProxy), trying client fallback", e)
             }
         }
 
@@ -786,8 +809,20 @@ class AiProductGenerator(
             } catch (directErr: Exception) {
                 if (hasFirebase) {
                     Log.w(TAG, "Direct Gemini/Vertex image generation failed, trying Firebase AI fallback", directErr)
-                    runCatching { generateBitmapViaFirebaseAi(promptToUse, refBitmap) }
-                        .getOrElse { throw directErr }
+                    try {
+                        generateBitmapViaFirebaseAi(promptToUse, refBitmap)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (fbErr: Exception) {
+                        val combined = listOfNotNull(
+                            directErr.message?.takeIf { it.isNotBlank() },
+                            fbErr.message?.takeIf { it.isNotBlank() }?.let { "Firebase: $it" }
+                        ).distinct().joinToString(" | ")
+                        throw IllegalStateException(
+                            combined.ifBlank { "Gagal membuat foto produk AI." },
+                            directErr
+                        )
+                    }
                 } else {
                     throw directErr
                 }
@@ -799,7 +834,7 @@ class AiProductGenerator(
             } catch (e: CancellationException) {
                 throw e
             } catch (fbErr: Exception) {
-                throw proxyErr ?: fbErr
+                throw fbErr
             }
         }
         throw proxyErr ?: IllegalStateException("Tidak ada penyedia pembuatan foto AI yang tersedia.")
@@ -946,14 +981,14 @@ class AiProductGenerator(
     }
 
     private fun translateViaDirectGeminiRest(instruction: String, apiKey: String): String {
-        val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        val models = listOf("gemini-2.5-flash-lite")
         var lastError: Exception? = null
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
         val endpoints = buildDirectEndpoints(apiKey)
 
         for (endpoint in endpoints) {
+            var endpointAuthRejected = false
             for (modelId in models) {
-                var endpointAuthRejected = false
                 try {
                     val url = "${endpoint.baseUrl}/$modelId:generateContent"
                     val contentObj = JSONObject().apply {
@@ -1020,9 +1055,7 @@ class AiProductGenerator(
         val geminiImageAttempts = listOf(
             "gemini-2.5-flash-image" to listOf("TEXT", "IMAGE"),
             "gemini-2.5-flash-image" to listOf("IMAGE"),
-            "gemini-3.1-flash-image-preview" to listOf("TEXT", "IMAGE"),
-            "gemini-3-pro-image-preview" to listOf("TEXT", "IMAGE"),
-            "gemini-2.0-flash-exp-image-generation" to listOf("TEXT", "IMAGE")
+            "gemini-3.1-flash-image-preview" to listOf("TEXT", "IMAGE")
         )
 
         val endpoints = buildDirectEndpoints(apiKey)
@@ -1100,7 +1133,7 @@ class AiProductGenerator(
 
             // Fallback to Imagen predict endpoint on endpoints that didn't reject auth
             if (referenceBitmap == null && !endpointAuthRejected) {
-                val imagenModels = listOf("imagen-3.0-generate-002", "imagen-4.0-generate-001")
+                val imagenModels = listOf("imagen-3.0-generate-002")
                 for (modelId in imagenModels) {
                     try {
                         val url = "${endpoint.baseUrl}/$modelId:predict"

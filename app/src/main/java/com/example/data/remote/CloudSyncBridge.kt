@@ -20,6 +20,8 @@ import com.example.data.local.TransactionItemEntity
 import com.example.data.local.TutupKasirEntity
 import com.example.data.local.UserEntity
 import com.example.domain.model.ReturnResolutionMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,7 +63,9 @@ object CloudSyncBridge {
             block()
         } catch (err: Throwable) {
             if (PrivateApiClient.isMissingOptionalResourceError(err)) {
-                missingTables += table
+                synchronized(missingTables) {
+                    missingTables += table
+                }
                 Log.w(TAG, "Optional table '$table' skipped: ${err.message}")
                 null
             } else {
@@ -474,10 +478,62 @@ object CloudSyncBridge {
         authToken: String,
         clientKey: String,
         missingOptionalTables: MutableSet<String>
-    ) {
+    ) = coroutineScope {
+        val usersDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "users") }
+        val custDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "customers") }
+        val prodDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "products") }
+        val trxDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "transactions") }
+        val cashDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "cash_flows") }
+        val storeDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "store_settings") }
+        val suppliersDef = async {
+            safeOptionalPull("suppliers", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "suppliers")
+            }
+        }
+        val movementsDef = async {
+            safeOptionalPull("stock_movements", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_movements")
+            }
+        }
+        val opnameDef = async {
+            safeOptionalPull("stock_opname", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_opname")
+            }
+        }
+        val discountsDef = async {
+            safeOptionalPull("product_discounts", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "product_discounts")
+            }
+        }
+        val logsDef = async {
+            safeOptionalPull("activity_logs", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "activity_logs")
+            }
+        }
+        val tutupDef = async {
+            safeOptionalPull("tutup_kasir", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "tutup_kasir")
+            }
+        }
+        val vouchersDef = async {
+            safeOptionalPull("promo_vouchers", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "promo_vouchers")
+            }
+        }
+        val returnsDef = async {
+            safeOptionalPull("sales_returns", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "sales_returns")
+            }
+        }
+        val customItemsDef = async {
+            safeOptionalPull("custom_items_history", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "custom_items_history")
+            }
+        }
+
         val delUsers = sessionPrefs.getPendingDeletedUsers()
         val existingUsersById = dao.getUsersOnce().associateBy { it.id }
-        val remoteUsers = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "users")
+        val remoteUsers = usersDef.await()
             .map { jsonToUser(it) }
             .filter { it.id !in delUsers }
             .map { remote ->
@@ -498,91 +554,72 @@ object CloudSyncBridge {
         }
 
         val delCust = sessionPrefs.getPendingDeletedCustomers()
-        val remoteCust = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "customers")
+        val remoteCust = custDef.await()
             .map { jsonToCustomer(it) }
             .filter { it.id !in delCust }
         dao.replaceAllCustomers(remoteCust)
 
         val delProd = sessionPrefs.getPendingDeletedProducts()
-        val remoteProd = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "products")
+        val remoteProd = prodDef.await()
             .map { jsonToProduct(it) }
             .filter { it.id !in delProd }
         dao.replaceAllProducts(remoteProd)
 
         val delTrx = sessionPrefs.getPendingDeletedTransactions()
-        val remoteTrx = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "transactions")
+        val remoteTrx = trxDef.await()
             .map { jsonToTransaction(it) }
             .filter { it.idTransaksi !in delTrx }
         val items = remoteTrx.flatMap { parseItemsFromJson(it.idTransaksi, it.detailItemJson) }
         dao.replaceAllTransactionsWithItems(remoteTrx, items)
 
         val delCash = sessionPrefs.getPendingDeletedCashFlows()
-        val remoteCash = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "cash_flows")
+        val remoteCash = cashDef.await()
             .map { jsonToCashFlow(it) }
             .filter { it.idKas !in delCash }
         dao.replaceAllCashFlows(remoteCash)
 
-        val remoteStore = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "store_settings")
-            .firstOrNull()
+        val remoteStore = storeDef.await().firstOrNull()
         if (remoteStore != null) {
             dao.upsertStoreSettings(jsonToStoreSettings(remoteStore))
         }
 
-        safeOptionalPull("suppliers", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "suppliers")
-        }?.let { rows ->
+        suppliersDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedSuppliers()
             dao.replaceAllSuppliers(rows.map { jsonToSupplier(it) }.filter { it.id !in del })
         }
 
-        safeOptionalPull("stock_movements", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_movements")
-        }?.let { rows ->
+        movementsDef.await()?.let { rows ->
             dao.replaceAllStockMovements(rows.map { jsonToStockMovement(it) })
         }
 
-        safeOptionalPull("stock_opname", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_opname")
-        }?.let { rows ->
+        opnameDef.await()?.let { rows ->
             dao.replaceAllStockOpnames(rows.map { jsonToStockOpname(it) })
         }
 
-        safeOptionalPull("product_discounts", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "product_discounts")
-        }?.let { rows ->
+        discountsDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedDiscounts()
             dao.replaceAllProductDiscounts(rows.map { jsonToDiscount(it) }.filter { it.productId !in del })
         }
 
-        safeOptionalPull("activity_logs", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "activity_logs")
-        }?.let { rows ->
+        logsDef.await()?.let { rows ->
             dao.replaceAllActivityLogs(rows.map { jsonToActivityLog(it) })
         }
 
-        safeOptionalPull("tutup_kasir", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "tutup_kasir")
-        }?.let { rows ->
+        tutupDef.await()?.let { rows ->
             dao.replaceAllTutupKasir(rows.map { jsonToTutupKasir(it) })
         }
 
-        safeOptionalPull("promo_vouchers", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "promo_vouchers")
-        }?.let { rows ->
+        vouchersDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedVouchers()
             dao.replaceAllPromoVouchers(rows.map { jsonToVoucher(it) }.filter { it.id !in del })
         }
 
-        safeOptionalPull("sales_returns", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "sales_returns")
-        }?.let { rows ->
+        returnsDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedReturns()
             dao.replaceAllSalesReturns(rows.map { jsonToReturn(it) }.filter { it.id !in del })
         }
 
-        safeOptionalPull("custom_items_history", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "custom_items_history")
-        }?.let { rows ->
+        customItemsDef.await()?.let { rows ->
             dao.replaceAllCustomItemsHistory(rows.map { jsonToCustomItem(it) })
         }
     }
@@ -595,11 +632,40 @@ object CloudSyncBridge {
         clientKey: String,
         updatedAfterMs: Long,
         missingOptionalTables: MutableSet<String>
-    ): Int {
+    ): Int = coroutineScope {
+        val custDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "customers", updatedAfterMs) }
+        val prodDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "products", updatedAfterMs) }
+        val trxDef = async { PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "transactions", updatedAfterMs) }
+        val suppliersDef = async {
+            safeOptionalPull("suppliers", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "suppliers", updatedAfterMs)
+            }
+        }
+        val movementsDef = async {
+            safeOptionalPull("stock_movements", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_movements", updatedAfterMs)
+            }
+        }
+        val discountsDef = async {
+            safeOptionalPull("product_discounts", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "product_discounts", updatedAfterMs)
+            }
+        }
+        val vouchersDef = async {
+            safeOptionalPull("promo_vouchers", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "promo_vouchers", updatedAfterMs)
+            }
+        }
+        val returnsDef = async {
+            safeOptionalPull("sales_returns", missingOptionalTables) {
+                PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "sales_returns", updatedAfterMs)
+            }
+        }
+
         var applied = 0
 
         val delCust = sessionPrefs.getPendingDeletedCustomers()
-        val deltaCust = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "customers", updatedAfterMs)
+        val deltaCust = custDef.await()
             .map { jsonToCustomer(it) }
             .filter { it.id !in delCust }
         if (deltaCust.isNotEmpty()) {
@@ -608,7 +674,7 @@ object CloudSyncBridge {
         }
 
         val delProd = sessionPrefs.getPendingDeletedProducts()
-        val deltaProd = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "products", updatedAfterMs)
+        val deltaProd = prodDef.await()
             .map { jsonToProduct(it) }
             .filter { it.id !in delProd }
         if (deltaProd.isNotEmpty()) {
@@ -617,7 +683,7 @@ object CloudSyncBridge {
         }
 
         val delTrx = sessionPrefs.getPendingDeletedTransactions()
-        val deltaTrx = PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "transactions", updatedAfterMs)
+        val deltaTrx = trxDef.await()
             .map { jsonToTransaction(it) }
             .filter { it.idTransaksi !in delTrx }
         if (deltaTrx.isNotEmpty()) {
@@ -626,9 +692,7 @@ object CloudSyncBridge {
             applied += deltaTrx.size
         }
 
-        safeOptionalPull("suppliers", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "suppliers", updatedAfterMs)
-        }?.let { rows ->
+        suppliersDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedSuppliers()
             val list = rows.map { jsonToSupplier(it) }.filter { it.id !in del }
             if (list.isNotEmpty()) {
@@ -637,9 +701,7 @@ object CloudSyncBridge {
             }
         }
 
-        safeOptionalPull("stock_movements", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "stock_movements", updatedAfterMs)
-        }?.let { rows ->
+        movementsDef.await()?.let { rows ->
             val list = rows.map { jsonToStockMovement(it) }
             if (list.isNotEmpty()) {
                 dao.insertStockMovements(list)
@@ -647,9 +709,7 @@ object CloudSyncBridge {
             }
         }
 
-        safeOptionalPull("product_discounts", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "product_discounts", updatedAfterMs)
-        }?.let { rows ->
+        discountsDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedDiscounts()
             val list = rows.map { jsonToDiscount(it) }.filter { it.productId !in del }
             if (list.isNotEmpty()) {
@@ -658,9 +718,7 @@ object CloudSyncBridge {
             }
         }
 
-        safeOptionalPull("promo_vouchers", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "promo_vouchers", updatedAfterMs)
-        }?.let { rows ->
+        vouchersDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedVouchers()
             val list = rows.map { jsonToVoucher(it) }.filter { it.id !in del }
             if (list.isNotEmpty()) {
@@ -669,9 +727,7 @@ object CloudSyncBridge {
             }
         }
 
-        safeOptionalPull("sales_returns", missingOptionalTables) {
-            PrivateApiClient.fetchTable(baseUrl, authToken, clientKey, "sales_returns", updatedAfterMs)
-        }?.let { rows ->
+        returnsDef.await()?.let { rows ->
             val del = sessionPrefs.getPendingDeletedReturns()
             val list = rows.map { jsonToReturn(it) }.filter { it.id !in del }
             if (list.isNotEmpty()) {
@@ -680,7 +736,7 @@ object CloudSyncBridge {
             }
         }
 
-        return applied
+        applied
     }
 
     private fun parseItemsFromJson(transactionId: String, rawJson: String): List<TransactionItemEntity> {

@@ -11,13 +11,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -52,6 +55,9 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -61,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,10 +83,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.CoinPackage
 import com.example.domain.model.DashboardQuickMenu
 import com.example.domain.model.isPromoBannerEligible
+import com.example.ui.components.AdaptiveCenteredPane
 import com.example.ui.components.CoinLetterBadge
 import com.example.ui.components.CoinPromoPosterDialog
 import com.example.ui.components.HeaderCoinSummaryChip
@@ -204,7 +213,8 @@ fun OwnerMainScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val isTabletWidth = maxWidth >= 600.dp
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -333,9 +343,92 @@ fun OwnerMainScreen(
             }
         }
     ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isTabletWidth) {
+                NavigationRail(
+                    containerColor = PureWhite,
+                    header = {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .testTag("owner_hamburger_button")
+                        ) {
+                            Icon(Icons.Default.Menu, contentDescription = "Menu Sidebar Lengkap")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .testTag("owner_tablet_navigation_rail")
+                ) {
+                    val railItems = listOf(
+                        Triple(OwnerPage.DASHBOARD, Icons.Default.Dashboard, "Home"),
+                        Triple(OwnerPage.POS, Icons.Default.PointOfSale, "POS"),
+                        Triple(OwnerPage.PRODUK, Icons.Default.Inventory2, "Produk"),
+                        Triple(OwnerPage.PESANAN, Icons.Default.ReceiptLong, "Pesanan"),
+                        Triple(OwnerPage.RIWAYAT, Icons.Default.History, "Riwayat"),
+                        Triple(OwnerPage.PELANGGAN, Icons.Default.People, "Pelanggan"),
+                        Triple(OwnerPage.LAPORAN, Icons.Default.Assessment, "Laporan"),
+                        Triple(OwnerPage.PUSAT_COIN, Icons.Default.MonetizationOn, "Coin"),
+                        Triple(OwnerPage.PENGATURAN, Icons.Default.Settings, "Atur")
+                    )
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        railItems.forEach { (page, icon, shortTitle) ->
+                            NavigationRailItem(
+                                selected = currentPage == page,
+                                onClick = {
+                                    when (page) {
+                                        OwnerPage.PRODUK -> {
+                                            produkInitialSubPage = ProdukSubPage.MENU
+                                            produkNavNonce++
+                                        }
+                                        OwnerPage.LAPORAN -> {
+                                            laporanInitialSubPage = LaporanSubPage.MENU
+                                            laporanNavNonce++
+                                        }
+                                        else -> Unit
+                                    }
+                                    currentPage = page
+                                },
+                                icon = {
+                                    if (page == OwnerPage.PUSAT_COIN) {
+                                        CoinLetterBadge(sizeDp = 22)
+                                    } else {
+                                        Icon(icon, contentDescription = page.title)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = shortTitle,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = PrimaryBlue,
+                                    selectedTextColor = PrimaryBlue,
+                                    indicatorColor = PrimaryBlueContainer
+                                ),
+                                modifier = Modifier.testTag("owner_rail_${page.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+                VerticalDivider(color = SlateBorder, modifier = Modifier.fillMaxHeight())
+            }
         Scaffold(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             containerColor = SlateBackground,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 Surface(
                     color = PureWhite,
@@ -346,14 +439,23 @@ fun OwnerMainScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .heightIn(min = 56.dp)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = if (isTabletWidth) 12.dp else 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (currentPage.isDrawerRoot) {
+                            if (!currentPage.isDrawerRoot) {
+                                IconButton(
+                                    onClick = {
+                                        currentPage = if (currentPage == OwnerPage.CHECKOUT) OwnerPage.POS else OwnerPage.DASHBOARD
+                                    },
+                                    modifier = Modifier.testTag("owner_back_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                                }
+                            } else if (!isTabletWidth) {
                                 IconButton(
                                     onClick = {
                                         scope.launch {
@@ -363,15 +465,6 @@ fun OwnerMainScreen(
                                     modifier = Modifier.testTag("owner_hamburger_button")
                                 ) {
                                     Icon(Icons.Default.Menu, contentDescription = "Menu Sidebar")
-                                }
-                            } else {
-                                IconButton(
-                                    onClick = {
-                                        currentPage = if (currentPage == OwnerPage.CHECKOUT) OwnerPage.POS else OwnerPage.DASHBOARD
-                                    },
-                                    modifier = Modifier.testTag("owner_back_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
                                 }
                             }
                             Text(
@@ -534,34 +627,55 @@ fun OwnerMainScreen(
                             onBack = { currentPage = OwnerPage.POS },
                             onOrderCompleted = { currentPage = OwnerPage.POS }
                         )
-                        OwnerPage.PRODUK -> ProdukHubScreen(
-                            viewModel = viewModel,
-                            requestedSubPage = produkInitialSubPage,
-                            navigationNonce = produkNavNonce
-                        )
-                        OwnerPage.PESANAN -> PendingOrdersScreen(viewModel = viewModel)
-                        OwnerPage.RIWAYAT -> TransactionHistoryScreen(viewModel = viewModel)
-                        OwnerPage.PELANGGAN -> CustomerManagementScreen(viewModel = viewModel)
-                        OwnerPage.MANAJEMEN_KASIR -> CashierManagementScreen(viewModel = viewModel)
-                        OwnerPage.LAPORAN -> LaporanHubScreen(
-                            viewModel = viewModel,
-                            requestedSubPage = laporanInitialSubPage,
-                            navigationNonce = laporanNavNonce
-                        )
-                        OwnerPage.TAMBAHAN -> TambahanHubScreen(
-                            viewModel = viewModel,
-                            requestedSubPage = tambahanInitialSubPage,
-                            navigationNonce = tambahanNavNonce
-                        )
-                        OwnerPage.PUSAT_COIN -> PusatCoinScreen(viewModel = viewModel)
-                        OwnerPage.ATUR_AKSES_CEPAT -> AturAksesCepatScreen(viewModel = viewModel)
-                        OwnerPage.PENGATURAN -> SettingsScreen(
-                            viewModel = viewModel,
-                            onLogout = { viewModel.logout(onLogout) }
-                        )
+                        OwnerPage.PRODUK -> AdaptiveCenteredPane {
+                            ProdukHubScreen(
+                                viewModel = viewModel,
+                                requestedSubPage = produkInitialSubPage,
+                                navigationNonce = produkNavNonce
+                            )
+                        }
+                        OwnerPage.PESANAN -> AdaptiveCenteredPane {
+                            PendingOrdersScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.RIWAYAT -> AdaptiveCenteredPane {
+                            TransactionHistoryScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.PELANGGAN -> AdaptiveCenteredPane {
+                            CustomerManagementScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.MANAJEMEN_KASIR -> AdaptiveCenteredPane {
+                            CashierManagementScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.LAPORAN -> AdaptiveCenteredPane {
+                            LaporanHubScreen(
+                                viewModel = viewModel,
+                                requestedSubPage = laporanInitialSubPage,
+                                navigationNonce = laporanNavNonce
+                            )
+                        }
+                        OwnerPage.TAMBAHAN -> AdaptiveCenteredPane {
+                            TambahanHubScreen(
+                                viewModel = viewModel,
+                                requestedSubPage = tambahanInitialSubPage,
+                                navigationNonce = tambahanNavNonce
+                            )
+                        }
+                        OwnerPage.PUSAT_COIN -> AdaptiveCenteredPane {
+                            PusatCoinScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.ATUR_AKSES_CEPAT -> AdaptiveCenteredPane {
+                            AturAksesCepatScreen(viewModel = viewModel)
+                        }
+                        OwnerPage.PENGATURAN -> AdaptiveCenteredPane {
+                            SettingsScreen(
+                                viewModel = viewModel,
+                                onLogout = { viewModel.logout(onLogout) }
+                            )
+                        }
                     }
                 }
             }
+        }
         }
     }
 
@@ -569,6 +683,14 @@ fun OwnerMainScreen(
             message = welcomeTopPopup,
             onDismiss = { viewModel.dismissWelcomeTopPopup() },
             modifier = Modifier.align(Alignment.TopCenter)
+        )
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .zIndex(25f)
         )
     } // end root Box
 

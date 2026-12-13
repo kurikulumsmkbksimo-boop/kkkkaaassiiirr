@@ -13,11 +13,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -117,6 +119,7 @@ import com.example.domain.model.UserAccount
 import com.example.ui.components.CashFlowBottomSheet
 import com.example.ui.components.CoinLetterBadge
 import com.example.ui.components.DashboardPromoMarqueeBanner
+import com.example.ui.components.adaptiveQuickMenuColumns
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.DangerRedContainer
 import com.example.ui.theme.InfoTeal
@@ -197,8 +200,13 @@ fun DashboardScreen(
     val coinState by viewModel.coinUiState.collectAsStateWithLifecycle()
     val coinBindingNotification by viewModel.coinBindingNotification.collectAsStateWithLifecycle()
 
-    val quickMenus = remember(quickAccessMenuIds) {
-        DashboardQuickMenu.fromIds(quickAccessMenuIds)
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val isOwner = currentUser?.isOwner == true
+    val quickMenus = remember(quickAccessMenuIds, isOwner) {
+        val base = DashboardQuickMenu.fromIds(quickAccessMenuIds)
+        if (isOwner) base else base.filterNot {
+            it == DashboardQuickMenu.DISKON || it == DashboardQuickMenu.RIWAYAT
+        }
     }
 
     val activeDiscountCount = remember(discounts) {
@@ -221,21 +229,35 @@ fun DashboardScreen(
     var activeBreakdownType by remember { mutableStateOf<SaldoBreakdownType?>(null) }
     var showSaldo by remember { mutableStateOf(true) }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(SlateBackground)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        DashboardPromoMarqueeBanner(
-            packages = coinState.packages,
-            onSelectPromo = { pkg ->
-                viewModel.selectPromoPackage(pkg.id)
-                onOpenPusatCoin()
-            }
-        )
+        val availableWidth = maxWidth
+        val isWideDashboard = availableWidth >= 680.dp
+        val quickColumns = adaptiveQuickMenuColumns(availableWidth)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (isWideDashboard) 24.dp else 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 1040.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DashboardPromoMarqueeBanner(
+                    packages = coinState.packages,
+                    onSelectPromo = { pkg ->
+                        viewModel.selectPromoPackage(pkg.id)
+                        onOpenPusatCoin()
+                    }
+                )
 
         DashboardCoinSlimPrompt(
             coinState = coinState,
@@ -339,127 +361,222 @@ fun DashboardScreen(
                     val todayNonTunaiFormatted = if (showSaldo) Formatters.rupiah(todaySummary.saldoNonTunai) else "Rp ••••"
 
                     val balanceAmountStyle = if (totalSaldoFormatted.length > 13 || todaySaldoFormatted.length > 13) {
-                        MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp)
+                        MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
                     } else {
-                        MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp)
+                        MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp)
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (showSaldo) totalSaldoFormatted else "Rp •••••••",
-                            style = balanceAmountStyle,
-                            fontWeight = FontWeight.Bold,
-                            color = PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    if (isWideDashboard) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("dashboard_total_saldo")
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        InlineCashBreakdownColumn(
-                            tunaiAmount = totalTunaiFormatted,
-                            nonTunaiAmount = totalNonTunaiFormatted,
-                            onTunaiClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
-                            onNonTunaiClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
-                            tunaiTestTag = "dashboard_tunai_card",
-                            nonTunaiTestTag = "dashboard_nontunai_card"
-                        )
-                    }
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (showSaldo) totalSaldoFormatted else "Rp •••••••",
+                                    style = balanceAmountStyle,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("dashboard_total_saldo")
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                InlineCashBreakdownColumn(
+                                    tunaiAmount = totalTunaiFormatted,
+                                    nonTunaiAmount = totalNonTunaiFormatted,
+                                    onTunaiClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
+                                    onNonTunaiClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
+                                    tunaiTestTag = "dashboard_tunai_card",
+                                    nonTunaiTestTag = "dashboard_nontunai_card"
+                                )
+                            }
 
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = PureWhite.copy(alpha = 0.16f))
-                    Spacer(Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(PureWhite.copy(alpha = 0.2f))
+                            )
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_saldo_hari_ini_card")
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Today,
-                                contentDescription = null,
-                                tint = PureWhite.copy(alpha = 0.88f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Saldo Hari Ini",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PureWhite.copy(alpha = 0.92f)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_saldo_hari_ini_card")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.Today,
+                                        contentDescription = null,
+                                        tint = PureWhite.copy(alpha = 0.88f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Saldo Hari Ini",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PureWhite.copy(alpha = 0.92f)
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (showSaldo) todaySaldoFormatted else "Rp •••••••",
+                                        style = balanceAmountStyle,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = PureWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("dashboard_saldo_hari_ini_value")
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    InlineCashBreakdownColumn(
+                                        tunaiAmount = todayTunaiFormatted,
+                                        nonTunaiAmount = todayNonTunaiFormatted,
+                                        onTunaiClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
+                                        onNonTunaiClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
+                                        tunaiTestTag = "dashboard_today_tunai_card",
+                                        nonTunaiTestTag = "dashboard_today_nontunai_card"
+                                    )
+                                }
+                            }
                         }
-                        Spacer(Modifier.height(4.dp))
+                    } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (showSaldo) todaySaldoFormatted else "Rp •••••••",
+                                text = if (showSaldo) totalSaldoFormatted else "Rp •••••••",
                                 style = balanceAmountStyle,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = PureWhite,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("dashboard_saldo_hari_ini_value")
+                                    .testTag("dashboard_total_saldo")
                             )
                             Spacer(Modifier.width(8.dp))
                             InlineCashBreakdownColumn(
-                                tunaiAmount = todayTunaiFormatted,
-                                nonTunaiAmount = todayNonTunaiFormatted,
+                                tunaiAmount = totalTunaiFormatted,
+                                nonTunaiAmount = totalNonTunaiFormatted,
                                 onTunaiClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
                                 onNonTunaiClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
-                                tunaiTestTag = "dashboard_today_tunai_card",
-                                nonTunaiTestTag = "dashboard_today_nontunai_card"
+                                tunaiTestTag = "dashboard_tunai_card",
+                                nonTunaiTestTag = "dashboard_nontunai_card"
                             )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = PureWhite.copy(alpha = 0.16f))
+                        Spacer(Modifier.height(10.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dashboard_saldo_hari_ini_card")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Today,
+                                    contentDescription = null,
+                                    tint = PureWhite.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Saldo Hari Ini",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PureWhite.copy(alpha = 0.92f)
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (showSaldo) todaySaldoFormatted else "Rp •••••••",
+                                    style = balanceAmountStyle,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("dashboard_saldo_hari_ini_value")
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                InlineCashBreakdownColumn(
+                                    tunaiAmount = todayTunaiFormatted,
+                                    nonTunaiAmount = todayNonTunaiFormatted,
+                                    onTunaiClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
+                                    onNonTunaiClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
+                                    tunaiTestTag = "dashboard_today_tunai_card",
+                                    nonTunaiTestTag = "dashboard_today_nontunai_card"
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Action Row: Pemasukan (Kas Masuk) & Pengeluaran (Kas Keluar) ukuran ringkas
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = { cashFlowInitialType = "Masuk" },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .testTag("dashboard_cash_in_button"),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        // Action Row: Pemasukan (Kas Masuk) & Pengeluaran (Kas Keluar) ukuran ringkas (khusus Owner)
+        if (isOwner) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Kas Masuk", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            }
+                Button(
+                    onClick = { cashFlowInitialType = "Masuk" },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("dashboard_cash_in_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Kas Masuk", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
 
-            Button(
-                onClick = { cashFlowInitialType = "Keluar" },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .testTag("dashboard_cash_out_button"),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Kas Keluar", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = { cashFlowInitialType = "Keluar" },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("dashboard_cash_out_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Kas Keluar", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -484,7 +601,7 @@ fun DashboardScreen(
 
         val criticalStockCount = warehouseSummary.outOfStockCount + warehouseSummary.lowStockCount
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            quickMenus.chunked(2).forEach { rowMenus ->
+            quickMenus.chunked(quickColumns).forEach { rowMenus ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -515,7 +632,7 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    if (rowMenus.size == 1) {
+                    repeat((quickColumns - rowMenus.size).coerceAtLeast(0)) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -527,6 +644,8 @@ fun DashboardScreen(
             transactions = transactions,
             cashFlows = cashFlows
         )
+            }
+        }
     }
 
     if (activeBreakdownType != null) {

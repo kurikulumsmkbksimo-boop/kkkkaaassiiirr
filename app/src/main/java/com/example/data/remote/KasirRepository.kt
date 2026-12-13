@@ -420,7 +420,26 @@ class KasirRepository(
                         .ifBlank { PhoneNormalizer.normalize628(authRes.user.noTelepon) }
                         .ifBlank { PhoneNormalizer.normalize628(authRes.coinPhone) }
                         .ifBlank { PhoneNormalizer.normalize628(authRes.storeSettings?.noTelepon.orEmpty()) }
-                    if (normInputPhone628.isBlank() || (registeredPhone628.isNotBlank() && normInputPhone628 != registeredPhone628)) {
+                    if (normInputPhone628.isBlank() || registeredPhone628.isBlank() || normInputPhone628 != registeredPhone628) {
+                        throw PrivateApiException(
+                            statusCode = 403,
+                            message = "Email dan No HP tidak cocok. No HP harus sama dengan No HP waktu mendaftar akun.",
+                            errorCode = "EMAIL_PHONE_MISMATCH"
+                        )
+                    }
+                    if ("@" in identifier && authRes.user.email.isNotBlank() &&
+                        !authRes.user.email.trim().equals(identifier.trim(), ignoreCase = true)
+                    ) {
+                        throw PrivateApiException(
+                            statusCode = 403,
+                            message = "Email dan No HP tidak cocok dengan akun terdaftar.",
+                            errorCode = "EMAIL_PHONE_MISMATCH"
+                        )
+                    }
+                } else if (normInputPhone628.isNotBlank()) {
+                    val registeredPhone628 = PhoneNormalizer.normalize628(authRes.user.activeDevicePhone)
+                        .ifBlank { PhoneNormalizer.normalize628(authRes.user.noTelepon) }
+                    if (registeredPhone628.isNotBlank() && normInputPhone628 != registeredPhone628) {
                         throw PrivateApiException(
                             statusCode = 403,
                             message = "Email dan No HP tidak cocok. No HP harus sama dengan No HP waktu mendaftar akun.",
@@ -1846,8 +1865,10 @@ class KasirRepository(
             )
         }
         if (syncUsers && authRes.token.isNotBlank()) {
-            runCatching {
-                CloudSyncBridge.syncUsersOnly(dao, sessionPrefs, baseUrl, authRes.token, clientKey)
+            kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                runCatching {
+                    CloudSyncBridge.syncUsersOnly(dao, sessionPrefs, baseUrl, authRes.token, clientKey)
+                }
             }
         }
     }

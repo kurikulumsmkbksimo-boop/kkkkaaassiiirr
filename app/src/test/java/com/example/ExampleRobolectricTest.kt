@@ -3304,4 +3304,155 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `ai error formatter avoids false unstable internet error for 404 or timeout and detects dns drop`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val generator = AiProductGenerator(context)
+
+        val proxy404 = com.example.data.remote.PrivateApiException(
+            statusCode = 404,
+            message = "Endpoint tidak ditemukan",
+            errorCode = "AI_PROXY_NOT_CONFIGURED"
+        )
+        val msg404 = generator.formatAiError(proxy404, isImageStep = true)
+        assertFalse(msg404.contains("Koneksi internet tidak stabil", ignoreCase = true))
+
+        val timeoutErr = java.net.SocketTimeoutException("Read timed out")
+        val msgTimeout = generator.formatAiError(timeoutErr, isImageStep = true)
+        assertFalse(msgTimeout.contains("Koneksi internet tidak stabil", ignoreCase = true))
+        assertTrue(msgTimeout.contains("habis", ignoreCase = true))
+
+        val dnsDropErr = java.net.UnknownHostException("Unable to resolve host generativelanguage.googleapis.com")
+        val msgDnsDrop = generator.formatAiError(dnsDropErr, isImageStep = true)
+        assertTrue(msgDnsDrop.contains("Koneksi internet tidak stabil", ignoreCase = true))
+    }
+
+    @Test
+    fun `login strictly rejects mismatched or missing phone even in offline local cache`() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        Shadows.shadowOf(cm).setActiveNetworkInfo(null)
+        @Suppress("DEPRECATION")
+        cm.activeNetwork?.let { net ->
+            Shadows.shadowOf(cm).setNetworkCapabilities(net, null)
+        }
+
+        val db = com.example.data.local.KasirDatabase.getInstance(app)
+        val dao = db.kasirDao()
+        val prefs = com.example.data.local.SessionPreferences(app)
+        val repo = KasirRepository(context = app, dao = dao, sessionPrefs = prefs)
+        try {
+            repo.startLocalLimitedDatabase().getOrThrow()
+            dao.upsertUser(
+                com.example.data.local.UserEntity.fromDomain(
+                    UserAccount(
+                        id = "USR-LOGIN-OWNER",
+                        nama = "Owner Test",
+                        username = "ownertest",
+                        password = "secret123",
+                        role = "Owner",
+                        email = "owner.login@gmail.com",
+                        noTelepon = "6281234567890",
+                        activeDevicePhone = "6281234567890"
+                    )
+                )
+            )
+            dao.upsertUser(
+                com.example.data.local.UserEntity.fromDomain(
+                    UserAccount(
+                        id = "USR-LOGIN-NOPHONE",
+                        nama = "Owner NoPhone",
+                        username = "nophoneowner",
+                        password = "secret123",
+                        role = "Owner",
+                        email = "nophone@gmail.com",
+                        noTelepon = "",
+                        activeDevicePhone = ""
+                    )
+                )
+            )
+            prefs.setLoggedInUserId("", "")
+
+            val viewModel = KasirViewModel(app)
+            repeat(15) {
+                if (viewModel.users.value.size >= 2) return@repeat
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(40)
+            }
+
+            // 1. Mismatched WA phone must NOT log in
+            var wrongPhoneSuccess = false
+            viewModel.login(
+                username = "owner.login@gmail.com",
+                password = "secret123",
+                phone = "089988776655",
+                onSuccess = { wrongPhoneSuccess = true }
+            )
+            repeat(15) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(30)
+            }
+            assertFalse(wrongPhoneSuccess)
+            assertEquals("", prefs.sessionFlow.first().loggedInUserId)
+
+            // 2. Account with blank registered phone must NOT log in even with valid-looking input phone
+            var blankPhoneSuccess = false
+            viewModel.login(
+                username = "nophone@gmail.com",
+                password = "secret123",
+                phone = "081234567890",
+                onSuccess = { blankPhoneSuccess = true }
+            )
+            repeat(15) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(30)
+            }
+            assertFalse(blankPhoneSuccess)
+            assertEquals("", prefs.sessionFlow.first().loggedInUserId)
+
+            // 3. Exact registered email + matching phone (08... format normalized to 628...) MUST log in
+            var validLoginUser: UserAccount? = null
+            viewModel.login(
+                username = "owner.login@gmail.com",
+                password = "secret123",
+                phone = "081234567890",
+                onSuccess = { validLoginUser = it }
+            )
+            repeat(20) {
+                if (validLoginUser != null) return@repeat
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(30)
+            }
+            assertNotNull(validLoginUser)
+            assertEquals("USR-LOGIN-OWNER", validLoginUser?.id)
+            assertEquals("USR-LOGIN-OWNER", prefs.sessionFlow.first().loggedInUserId)
+        } finally {
+            prefs.purgeAllAccountData()
+        }
+    }
+
+    @Test
+    fun `adaptive layout helpers scale pos and quick menu columns cleanly from phone to tablet`() {
+        val phoneWidth = androidx.compose.ui.unit.Dp(360f)
+        val tabletPortraitWidth = androidx.compose.ui.unit.Dp(620f)
+        val tabletLandscapeWidth = androidx.compose.ui.unit.Dp(900f)
+        val largeTabletWidth = androidx.compose.ui.unit.Dp(1120f)
+
+        assertEquals(com.example.ui.components.AdaptiveWidthClass.COMPACT, com.example.ui.components.adaptiveWidthClass(phoneWidth))
+        assertEquals(com.example.ui.components.AdaptiveWidthClass.MEDIUM, com.example.ui.components.adaptiveWidthClass(tabletPortraitWidth))
+        assertEquals(com.example.ui.components.AdaptiveWidthClass.EXPANDED, com.example.ui.components.adaptiveWidthClass(tabletLandscapeWidth))
+
+        assertEquals(2, com.example.ui.components.adaptivePosThumbnailColumns(phoneWidth))
+        assertEquals(3, com.example.ui.components.adaptivePosThumbnailColumns(tabletPortraitWidth))
+        assertEquals(4, com.example.ui.components.adaptivePosThumbnailColumns(tabletLandscapeWidth))
+        assertEquals(5, com.example.ui.components.adaptivePosThumbnailColumns(largeTabletWidth))
+
+        assertEquals(1, com.example.ui.components.adaptivePosListColumns(phoneWidth))
+        assertEquals(2, com.example.ui.components.adaptivePosListColumns(tabletLandscapeWidth))
+
+        assertEquals(2, com.example.ui.components.adaptiveQuickMenuColumns(phoneWidth))
+        assertEquals(3, com.example.ui.components.adaptiveQuickMenuColumns(tabletPortraitWidth))
+        assertEquals(4, com.example.ui.components.adaptiveQuickMenuColumns(tabletLandscapeWidth))
+    }
 }

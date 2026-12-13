@@ -737,7 +737,7 @@ private fun CashierFormDialog(
         initial?.password?.takeIf { !it.startsWith("$2") }.orEmpty()
     }
     var nama by remember(initial?.id) { mutableStateOf(initial?.nama ?: "") }
-    var email by remember(initial?.id) { mutableStateOf(initial?.email ?: "") }
+    val preservedEmail = remember(initial?.id) { initial?.email ?: "" }
     var username by remember(initial?.id) { mutableStateOf(initial?.username ?: "") }
     var password by remember(initial?.id) { mutableStateOf(sanitizedInitialPassword) }
     var confirmPassword by remember(initial?.id) { mutableStateOf(sanitizedInitialPassword) }
@@ -748,7 +748,6 @@ private fun CashierFormDialog(
 
     val users by viewModel.users.collectAsStateWithLifecycle()
     val trimmedUsername = username.trim()
-    val normEmail = remember(email) { if (email.isNotBlank()) EmailNormalizer.normalizeStrict(email) else "" }
     val duplicateUser = remember(users, trimmedUsername, initial?.id) {
         if (trimmedUsername.isEmpty()) {
             null
@@ -758,14 +757,7 @@ private fun CashierFormDialog(
             }
         }
     }
-    val duplicateEmailUser = remember(users, normEmail, initial?.id) {
-        if (normEmail.isEmpty()) null else users.firstOrNull {
-            it.id != initial?.id && EmailNormalizer.normalizeStrict(it.email) == normEmail
-        }
-    }
     val isDuplicateUsername = duplicateUser != null
-    val isDuplicateEmail = duplicateEmailUser != null
-    val emailFormatValid = email.isBlank() || normEmail.isNotBlank()
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -803,23 +795,6 @@ private fun CashierFormDialog(
                     label = { Text("Nama Lengkap Karyawan *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("cashier_name_input")
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Email Kasir (Opsional)") },
-                    placeholder = { Text("kasir1@gmail.com") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    isError = !emailFormatValid || isDuplicateEmail,
-                    supportingText = {
-                        when {
-                            isDuplicateEmail -> Text("Email '$normEmail' sudah dipakai akun kasir lain.", color = DangerRed)
-                            !emailFormatValid -> Text("Masukkan format email yang valid.", color = DangerRed)
-                            else -> Text("Opsional. Kasir dapat login hanya dengan Username, Sandi, dan Token.")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("cashier_email_input")
                 )
                 OutlinedTextField(
                     value = username,
@@ -932,8 +907,6 @@ private fun CashierFormDialog(
             val fieldsComplete = nama.trim().isNotEmpty() &&
                 trimmedUsername.isNotEmpty() &&
                 !isDuplicateUsername &&
-                emailFormatValid &&
-                !isDuplicateEmail &&
                 passwordReady
             Button(
                 onClick = {
@@ -941,20 +914,17 @@ private fun CashierFormDialog(
                         isDuplicateUsername -> {
                             viewModel.emitMessage("Username '$trimmedUsername' sudah dipakai oleh ${duplicateUser?.nama ?: "akun lain"}. Silakan buat username lain.")
                         }
-                        isDuplicateEmail -> {
-                            viewModel.emitMessage("Email '$normEmail' sudah dipakai oleh ${duplicateEmailUser?.nama ?: "akun lain"}.")
-                        }
                         passwordMismatch -> {
                             viewModel.emitMessage("Kata sandi dan konfirmasi kata sandi harus sama.")
                         }
                         else -> {
-                            onSave(nama, username, password, confirmPassword, preservedNoTelepon, fotoUrl, normEmail)
+                            onSave(nama, username, password, confirmPassword, preservedNoTelepon, fotoUrl, preservedEmail)
                         }
                     }
                 },
                 enabled = fieldsComplete,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isDuplicateUsername || isDuplicateEmail) DangerRed else PrimaryBlue
+                    containerColor = if (isDuplicateUsername) DangerRed else PrimaryBlue
                 ),
                 modifier = Modifier.testTag("cashier_save_button")
             ) {

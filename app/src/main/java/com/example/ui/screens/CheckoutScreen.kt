@@ -79,6 +79,7 @@ import com.example.domain.model.QUICK_CASH_NOMINALS
 import com.example.domain.model.TransactionRecord
 import com.example.domain.model.VoucherValidationResult
 import com.example.domain.model.addQuickCashNominal
+import com.example.ui.components.AdaptiveCenteredPane
 import com.example.ui.components.ReceiptPreviewDialog
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.PrimaryBlue
@@ -289,6 +290,10 @@ fun CheckoutScreen(
     val paidAmount = paidAmountText.toLongOrNull() ?: 0L
     val changeAmount = if (paymentMethod == "Non-Tunai") 0L else (paidAmount - effectiveTotal).coerceAtLeast(0L)
 
+    AdaptiveCenteredPane(
+        maxWidth = 880.dp,
+        modifier = Modifier.background(SlateBackground)
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1415,6 +1420,7 @@ fun CheckoutScreen(
                 }
             }
         }
+    }
     }
 
     if (showFullDpConfirmDialog) {
