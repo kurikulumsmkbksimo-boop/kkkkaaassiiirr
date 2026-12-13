@@ -59,6 +59,12 @@ object PrivateApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val jpegMediaType = "image/jpeg".toMediaType()
 
+    data class BackendAiSession(
+        val baseUrl: String,
+        val authToken: String,
+        val clientKey: String = ""
+    )
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -66,6 +72,11 @@ object PrivateApiClient {
         .callTimeout(90, TimeUnit.SECONDS)
         .connectionPool(okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
+        .build()
+
+    private val aiProxyHttpClient = httpClient.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(115, TimeUnit.SECONDS)
         .build()
 
     fun resolveDefaultBaseUrl(): String {
@@ -178,6 +189,8 @@ object PrivateApiClient {
                 409 -> "Data sudah terdaftar di server (konflik duplikat)."
                 410 -> "Akun dan seluruh data Anda telah dihapus otomatis karena tidak ada aktivitas selama 1 tahun (365 hari). Silakan daftar akun baru."
                 422 -> "Data yang dikirim tidak valid. Periksa kembali isian Anda."
+                429 -> "Terlalu banyak permintaan dalam waktu singkat (429). Tunggu beberapa saat lalu coba lagi."
+                501 -> "Layanan proxy AI server belum dikonfigurasi (gemini_api_key kosong di api/config.php)."
                 in 500..599 -> "Server hosting mahika.mitraweb.it sedang mengalami gangguan (${err.statusCode})."
                 else -> err.message
             }
@@ -255,8 +268,12 @@ object PrivateApiClient {
         return builder
     }
 
-    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use { resp ->
+    private suspend fun execute(request: Request): String = executeWithClient(httpClient, request)
+
+    private suspend fun executeAi(request: Request): String = executeWithClient(aiProxyHttpClient, request)
+
+    private suspend fun executeWithClient(client: OkHttpClient, request: Request): String = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 if (looksLikeHtml(raw)) {
@@ -910,34 +927,63 @@ object PrivateApiClient {
         authToken: String,
         clientKey: String,
         table: String,
-        updatedAfterMs: Long? = null
+        updatedAfterMs: Long? = null,
+        pageSize: Int = 500
     ): List<JSONObject> {
         val cleanUrl = normalizeBaseUrl(baseUrl)
-        val query = if (updatedAfterMs != null && updatedAfterMs > 0L) {
-            "?updated_after_ms=$updatedAfterMs"
-        } else {
-            ""
-        }
-        val raw = executeWithWeakNetworkRetry {
-            buildRequestBuilder(
-                url = "$cleanUrl/api/sync/$table$query",
-                authToken = authToken,
-                clientKey = clientKey
-            ).get().build()
-        }.trim()
-        if (raw.isEmpty()) return emptyList()
-        val array = when {
-            raw.startsWith("[") -> JSONArray(raw)
-            raw.startsWith("{") -> {
-                val obj = JSONObject(raw)
-                obj.optJSONArray("rows")
-                    ?: obj.optJSONArray("data")
-                    ?: obj.optJSONArray("items")
-                    ?: JSONArray()
+        val effectiveLimit = pageSize.coerceIn(50, 1000)
+        val allRows = mutableListOf<JSONObject>()
+        var offset = 0
+        var pageGuard = 0
+        val maxPages = 200
+
+        while (pageGuard < maxPages) {
+            pageGuard++
+            val params = buildList {
+                add("limit=$effectiveLimit")
+                add("offset=$offset")
+                if (updatedAfterMs != null && updatedAfterMs > 0L) {
+                    add("updated_after_ms=$updatedAfterMs")
+                }
+            }.joinToString("&")
+            val raw = executeWithWeakNetworkRetry {
+                buildRequestBuilder(
+                    url = "$cleanUrl/api/sync/$table?$params",
+                    authToken = authToken,
+                    clientKey = clientKey
+                ).get().build()
+            }.trim()
+            if (raw.isEmpty()) break
+
+            if (raw.startsWith("[")) {
+                val arr = JSONArray(raw)
+                for (idx in 0 until arr.length()) {
+                    arr.optJSONObject(idx)?.let { allRows.add(it) }
+                }
+                break
             }
-            else -> JSONArray()
+
+            if (!raw.startsWith("{")) break
+            val obj = JSONObject(raw)
+            val array = obj.optJSONArray("rows")
+                ?: obj.optJSONArray("data")
+                ?: obj.optJSONArray("items")
+                ?: JSONArray()
+            for (idx in 0 until array.length()) {
+                array.optJSONObject(idx)?.let { allRows.add(it) }
+            }
+
+            val hasMore = obj.optBoolean("has_more", false)
+            if (!hasMore || array.length() == 0) break
+            val nextOffset = if (obj.has("next_offset") && !obj.isNull("next_offset")) {
+                obj.optInt("next_offset", offset + array.length())
+            } else {
+                offset + array.length()
+            }
+            if (nextOffset <= offset) break
+            offset = nextOffset
         }
-        return List(array.length()) { idx -> array.optJSONObject(idx) }.filterNotNull()
+        return allRows
     }
 
     suspend fun upsertRows(
@@ -1069,5 +1115,67 @@ object PrivateApiClient {
             throw IOException("Server tidak mengembalikan URL gambar.")
         }
         return if (url.startsWith("http")) url else "$cleanUrl/${url.trimStart('/')}"
+    }
+
+    suspend fun generateAiJsonViaProxy(
+        session: BackendAiSession,
+        instruction: String,
+        referenceImageBase64: String? = null,
+        referenceMimeType: String = "image/jpeg",
+        maxOutputTokens: Int = 4096,
+        temperature: Double = 0.4,
+        responseMimeType: String = "application/json"
+    ): String {
+        val cleanUrl = normalizeBaseUrl(session.baseUrl)
+        val payload = JSONObject().apply {
+            put("instruction", instruction)
+            put("max_output_tokens", maxOutputTokens)
+            put("temperature", temperature)
+            put("response_mime_type", responseMimeType)
+            if (!referenceImageBase64.isNullOrBlank()) {
+                put("reference_image_base64", referenceImageBase64)
+                put("reference_mime_type", referenceMimeType)
+            }
+        }
+        val req = buildRequestBuilder(
+            url = "$cleanUrl/api/ai/generate-json",
+            authToken = session.authToken,
+            clientKey = session.clientKey
+        ).post(payload.toString().toRequestBody(jsonMediaType)).build()
+        val raw = executeAi(req)
+        val obj = JSONObject(raw)
+        val text = obj.optString("text").trim()
+        if (text.isBlank()) {
+            throw IOException("Proxy AI server mengembalikan respons teks kosong.")
+        }
+        return text
+    }
+
+    suspend fun generateAiImageViaProxy(
+        session: BackendAiSession,
+        prompt: String,
+        referenceImageBase64: String? = null,
+        referenceMimeType: String = "image/jpeg"
+    ): ByteArray {
+        val cleanUrl = normalizeBaseUrl(session.baseUrl)
+        val payload = JSONObject().apply {
+            put("prompt", prompt)
+            if (!referenceImageBase64.isNullOrBlank()) {
+                put("reference_image_base64", referenceImageBase64)
+                put("reference_mime_type", referenceMimeType)
+            }
+        }
+        val req = buildRequestBuilder(
+            url = "$cleanUrl/api/ai/generate-image",
+            authToken = session.authToken,
+            clientKey = session.clientKey
+        ).post(payload.toString().toRequestBody(jsonMediaType)).build()
+        val raw = executeAi(req)
+        val obj = JSONObject(raw)
+        val b64 = obj.optString("image_base64").trim()
+        if (b64.isBlank()) {
+            throw IOException("Proxy AI server tidak mengembalikan data foto produk.")
+        }
+        return android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }
 }

@@ -57,7 +57,10 @@ data class AiGeneratedProductDraft(
  * and commercial product photography (via gemini-nano-banana-2.1 + gemini-3.1-flash-lite-image failover)
  * through Firebase AI Logic.
  */
-class AiProductGenerator(private val context: Context) {
+class AiProductGenerator(
+    private val context: Context,
+    private val backendSessionProvider: (suspend () -> PrivateApiClient.BackendAiSession?)? = null
+) {
 
     companion object {
         private const val TAG = "AiProductGenerator"
@@ -297,6 +300,24 @@ class AiProductGenerator(private val context: Context) {
     private fun isFirebaseInitialized(): Boolean =
         runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
 
+    private suspend fun resolveActiveBackendSession(): PrivateApiClient.BackendAiSession? {
+        val session = runCatching { backendSessionProvider?.invoke() }.getOrNull() ?: return null
+        if (session.baseUrl.isBlank() || session.authToken.isBlank()) return null
+        return session
+    }
+
+    private fun isProxyRateLimitError(err: Throwable): Boolean {
+        val apiErr = err as? PrivateApiException ?: return false
+        return apiErr.statusCode == 429 || apiErr.errorCode.equals("RATE_LIMITED", ignoreCase = true)
+    }
+
+    private fun encodeBitmapJpegBase64(bitmap: Bitmap?): String? {
+        bitmap ?: return null
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
     private fun fullErrorChainMessage(err: Throwable): String {
         return generateSequence(err) { it.cause }
             .take(6)
@@ -377,6 +398,7 @@ class AiProductGenerator(private val context: Context) {
         Log.e(TAG, "AI product error (isImageStep=$isImageStep)", err)
         val raw = fullErrorChainMessage(err)
         val lower = raw.lowercase()
+        val detail = raw.take(160).takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         return when {
             err is TimeoutCancellationException || err is RequestTimeoutException || "timeout" in lower || "deadline exceeded" in lower -> {
                 if (isImageStep) {
@@ -385,26 +407,32 @@ class AiProductGenerator(private val context: Context) {
                     "Waktu pembuatan detail produk AI habis. Periksa koneksi internet Anda lalu coba lagi."
                 }
             }
-            "app check" in lower || "403" in lower || "attestation" in lower || "forbidden" in lower -> {
+            "app check" in lower || "403" in lower || "attestation" in lower || "forbidden" in lower || "permission_denied" in lower -> {
                 if (directApiKey.isEmpty()) {
-                    "Akses Firebase AI Logic / App Check ditolak (403). Tambahkan GEMINI_API_KEY di panel Secrets AI Studio agar pembuatan foto AI berjalan langsung tanpa FirebaseApp."
+                    "Akses layanan AI / App Check ditolak (403). Isi gemini_api_key di server api/config.php atau GEMINI_API_KEY di panel Secrets."
                 } else {
-                    "API Key Gemini ditolak (403). Periksa kembali GEMINI_API_KEY pada panel Secrets AI Studio."
+                    "Akses API Key Gemini ditolak (403). Pastikan API Key aktif untuk Gemini / Vertex AI dan tidak dibatasi IP/aplikasi$detail"
                 }
             }
-            "api key not valid" in lower || "api_key_invalid" in lower || "401" in lower -> {
-                "GEMINI_API_KEY tidak valid. Periksa nilai key di panel Secrets AI Studio."
+            "api key not valid" in lower || "api_key_invalid" in lower || "401" in lower || "unauthenticated" in lower -> {
+                "GEMINI_API_KEY tidak valid atau sesi telah berakhir$detail"
+            }
+            "terlalu banyak" in lower || "rate_limited" in lower -> {
+                raw.ifBlank { "Terlalu banyak permintaan AI dalam waktu singkat. Tunggu beberapa saat lalu coba lagi." }
             }
             err is QuotaExceededException || "quota" in lower || "billing" in lower || "blaze" in lower || "resource_exhausted" in lower || "429" in lower -> {
                 if (isImageStep) {
                     if (directApiKey.isEmpty()) {
-                        "Kuota / akses model foto AI terbatas (Firebase gambar perlu paket Blaze). Isi GEMINI_API_KEY di panel Secrets AI Studio atau coba lagi nanti."
+                        "Kuota / akses model foto AI terbatas (Firebase gambar perlu paket Blaze). Isi gemini_api_key di server atau GEMINI_API_KEY di Secrets."
                     } else {
-                        "Kuota Gemini / Imagen sementara penuh (429/Quota). Coba beberapa saat lagi."
+                        "Kuota Gemini / Vertex AI penuh atau memerlukan aktivasi billing$detail"
                     }
                 } else {
-                    "Kuota AI sementara penuh (429/Quota). Coba beberapa saat lagi."
+                    "Kuota AI sementara penuh (429/Quota)$detail"
                 }
+            }
+            "ai_proxy_not_configured" in lower || "belum dikonfigurasi" in lower -> {
+                "Layanan AI belum dikonfigurasi. Isi gemini_api_key di api/config.php server atau GEMINI_API_KEY di panel Secrets."
             }
             "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower || err is java.io.IOException -> {
                 "Koneksi internet tidak stabil atau terputus saat menghubungi layanan AI."
@@ -429,46 +457,73 @@ class AiProductGenerator(private val context: Context) {
             appendLine("Kembalikan HANYA 1 objek JSON dengan field: nama_produk, kategori, harga_beli (integer), harga_jual (integer), stok_awal (integer), satuan, kode_barcode (13 digit dimulai 899), deskripsi_singkat, image_prompt (English).")
         }
 
+        val backendSession = resolveActiveBackendSession()
         val apiKey = directApiKey
-        val rawText = if (isFirebaseInitialized()) {
+        val hasFirebase = isFirebaseInitialized()
+        var proxyText: String? = null
+        var proxyErr: Exception? = null
+        if (backendSession != null) {
             try {
-                runWithFallback(
-                    primary = primaryTextModel,
-                    fallback = fallbackTextModel,
-                    primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
-                    fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
-                ) { model ->
-                    val sb = StringBuilder()
-                    val flow = if (refBitmap != null) {
-                        model.generateContentStream(
-                            content {
-                                image(refBitmap)
-                                text(instruction)
-                            }
-                        )
-                    } else {
-                        model.generateContentStream(instruction)
-                    }
-                    flow.collect { chunk ->
-                        sb.append(chunk.text.orEmpty())
-                    }
-                    sb.toString()
-                }
+                proxyText = PrivateApiClient.generateAiJsonViaProxy(
+                    session = backendSession,
+                    instruction = instruction,
+                    referenceImageBase64 = encodeBitmapJpegBase64(refBitmap),
+                    maxOutputTokens = 4096,
+                    temperature = 0.4,
+                    responseMimeType = "application/json"
+                )
             } catch (e: CancellationException) {
                 throw e
-            } catch (firebaseErr: Exception) {
-                if (apiKey.isNotEmpty()) {
-                    Log.w(TAG, "Firebase metadata generation failed, falling back to Direct Gemini REST", firebaseErr)
-                    generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 4096)
-                } else {
-                    throw firebaseErr
+            } catch (e: Exception) {
+                if (isProxyRateLimitError(e)) throw e
+                proxyErr = e
+                Log.w(TAG, "Backend AI proxy metadata failed, trying client fallback", e)
+            }
+        }
+
+        val rawText = when {
+            !proxyText.isNullOrBlank() -> proxyText
+            hasFirebase -> {
+                try {
+                    runWithFallback(
+                        primary = primaryTextModel,
+                        fallback = fallbackTextModel,
+                        primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
+                        fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
+                    ) { model ->
+                        val sb = StringBuilder()
+                        val flow = if (refBitmap != null) {
+                            model.generateContentStream(
+                                content {
+                                    image(refBitmap)
+                                    text(instruction)
+                                }
+                            )
+                        } else {
+                            model.generateContentStream(instruction)
+                        }
+                        flow.collect { chunk ->
+                            sb.append(chunk.text.orEmpty())
+                        }
+                        sb.toString()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (firebaseErr: Exception) {
+                    if (apiKey.isNotEmpty()) {
+                        Log.w(TAG, "Firebase metadata generation failed, falling back to Direct Gemini REST", firebaseErr)
+                        generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 4096)
+                    } else {
+                        throw firebaseErr
+                    }
                 }
             }
-        } else if (apiKey.isNotEmpty()) {
-            generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 4096)
-        } else {
-            throw IllegalStateException(
-                "GEMINI_API_KEY belum dikonfigurasi di panel Secrets AI Studio dan FirebaseApp belum diinisialisasi."
+            apiKey.isNotEmpty() -> {
+                generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 4096)
+            }
+            proxyErr != null -> throw proxyErr
+            else -> throw IllegalStateException(
+                "GEMINI_API_KEY belum dikonfigurasi di server (api/config.php) maupun di panel Secrets AI Studio."
             )
         }
 
@@ -506,46 +561,73 @@ class AiProductGenerator(private val context: Context) {
             appendLine("Kembalikan HANYA JSON format: {\"products\": [...]}.")
         }
 
+        val backendSession = resolveActiveBackendSession()
         val apiKey = directApiKey
-        val rawText = if (isFirebaseInitialized()) {
+        val hasFirebase = isFirebaseInitialized()
+        var proxyText: String? = null
+        var proxyErr: Exception? = null
+        if (backendSession != null) {
             try {
-                runWithFallback(
-                    primary = primaryMultiTextModel,
-                    fallback = fallbackMultiTextModel,
-                    primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
-                    fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
-                ) { model ->
-                    val sb = StringBuilder()
-                    val flow = if (refBitmap != null) {
-                        model.generateContentStream(
-                            content {
-                                image(refBitmap)
-                                text(instruction)
-                            }
-                        )
-                    } else {
-                        model.generateContentStream(instruction)
-                    }
-                    flow.collect { chunk ->
-                        sb.append(chunk.text.orEmpty())
-                    }
-                    sb.toString()
-                }
+                proxyText = PrivateApiClient.generateAiJsonViaProxy(
+                    session = backendSession,
+                    instruction = instruction,
+                    referenceImageBase64 = encodeBitmapJpegBase64(refBitmap),
+                    maxOutputTokens = 8192,
+                    temperature = 0.4,
+                    responseMimeType = "application/json"
+                )
             } catch (e: CancellationException) {
                 throw e
-            } catch (firebaseErr: Exception) {
-                if (apiKey.isNotEmpty()) {
-                    Log.w(TAG, "Firebase multi-product generation failed, falling back to Direct Gemini REST", firebaseErr)
-                    generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 8192)
-                } else {
-                    throw firebaseErr
+            } catch (e: Exception) {
+                if (isProxyRateLimitError(e)) throw e
+                proxyErr = e
+                Log.w(TAG, "Backend AI proxy multi-product failed, trying client fallback", e)
+            }
+        }
+
+        val rawText = when {
+            !proxyText.isNullOrBlank() -> proxyText
+            hasFirebase -> {
+                try {
+                    runWithFallback(
+                        primary = primaryMultiTextModel,
+                        fallback = fallbackMultiTextModel,
+                        primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
+                        fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
+                    ) { model ->
+                        val sb = StringBuilder()
+                        val flow = if (refBitmap != null) {
+                            model.generateContentStream(
+                                content {
+                                    image(refBitmap)
+                                    text(instruction)
+                                }
+                            )
+                        } else {
+                            model.generateContentStream(instruction)
+                        }
+                        flow.collect { chunk ->
+                            sb.append(chunk.text.orEmpty())
+                        }
+                        sb.toString()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (firebaseErr: Exception) {
+                    if (apiKey.isNotEmpty()) {
+                        Log.w(TAG, "Firebase multi-product generation failed, falling back to Direct Gemini REST", firebaseErr)
+                        generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 8192)
+                    } else {
+                        throw firebaseErr
+                    }
                 }
             }
-        } else if (apiKey.isNotEmpty()) {
-            generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 8192)
-        } else {
-            throw IllegalStateException(
-                "GEMINI_API_KEY belum dikonfigurasi di panel Secrets AI Studio dan FirebaseApp belum diinisialisasi."
+            apiKey.isNotEmpty() -> {
+                generateJsonViaDirectGeminiRest(instruction, apiKey, refBitmap, maxTokens = 8192)
+            }
+            proxyErr != null -> throw proxyErr
+            else -> throw IllegalStateException(
+                "GEMINI_API_KEY belum dikonfigurasi di server (api/config.php) maupun di panel Secrets AI Studio."
             )
         }
 
@@ -565,11 +647,12 @@ class AiProductGenerator(private val context: Context) {
         val cleanName = productName.trim()
         require(cleanName.isNotEmpty()) { "Nama Produk tidak boleh kosong." }
 
+        val backendSession = resolveActiveBackendSession()
         val apiKey = directApiKey
         val hasFirebase = isFirebaseInitialized()
-        if (apiKey.isEmpty() && !hasFirebase) {
+        if (backendSession == null && apiKey.isEmpty() && !hasFirebase) {
             throw IllegalStateException(
-                "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY di panel Secrets AI Studio agar Buat Foto AI dapat digunakan."
+                "GEMINI_API_KEY belum dikonfigurasi. Isi gemini_api_key di server atau GEMINI_API_KEY di panel Secrets agar Buat Foto AI dapat digunakan."
             )
         }
 
@@ -579,7 +662,8 @@ class AiProductGenerator(private val context: Context) {
             translateProductNameToEnglishVisualPrompt(
                 productName = cleanName,
                 category = category,
-                forceDirectRestOnly = apiKey.isNotEmpty()
+                forceDirectRestOnly = apiKey.isNotEmpty(),
+                backendSession = backendSession
             )
         }
         val catalogPrompt = "$englishVisualDesc, commercial product photography, isolated on clean solid white background, bright studio lighting, centered, sharp focus, no text, no watermark"
@@ -588,7 +672,8 @@ class AiProductGenerator(private val context: Context) {
             promptToUse = catalogPrompt,
             apiKey = apiKey,
             refBitmap = null,
-            hasFirebase = hasFirebase
+            hasFirebase = hasFirebase,
+            backendSession = backendSession
         )
         val savedFile = saveBitmapSquare300Jpeg(bitmap, "ai_prd")
         bitmap to savedFile
@@ -606,11 +691,12 @@ class AiProductGenerator(private val context: Context) {
             "$cleanPrompt, commercial product photography, isolated on clean solid white background, bright studio lighting, centered, sharp focus, no text, no watermark"
         }
 
+        val backendSession = resolveActiveBackendSession()
         val apiKey = directApiKey
         val hasFirebase = isFirebaseInitialized()
-        if (apiKey.isEmpty() && !hasFirebase) {
+        if (backendSession == null && apiKey.isEmpty() && !hasFirebase) {
             throw IllegalStateException(
-                "GEMINI_API_KEY belum dikonfigurasi di panel Secrets AI Studio dan FirebaseApp belum aktif."
+                "GEMINI_API_KEY belum dikonfigurasi di server maupun di panel Secrets AI Studio dan FirebaseApp belum aktif."
             )
         }
 
@@ -618,31 +704,88 @@ class AiProductGenerator(private val context: Context) {
             promptToUse = promptToUse,
             apiKey = apiKey,
             refBitmap = refBitmap,
-            hasFirebase = hasFirebase
+            hasFirebase = hasFirebase,
+            backendSession = backendSession
         )
 
         val savedFile = saveBitmapToLocalImages(bitmap, "ai_prd")
         bitmap to savedFile
     }
 
+    private data class DirectGeminiEndpoint(
+        val name: String,
+        val baseUrl: String,
+        val useRoleUser: Boolean
+    )
+
+    private fun buildDirectEndpoints(apiKey: String): List<DirectGeminiEndpoint> {
+        val vertexV1 = DirectGeminiEndpoint(
+            name = "VertexExpress-v1",
+            baseUrl = "https://aiplatform.googleapis.com/v1/publishers/google/models",
+            useRoleUser = true
+        )
+        val vertexV1Beta1 = DirectGeminiEndpoint(
+            name = "VertexExpress-v1beta1",
+            baseUrl = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models",
+            useRoleUser = true
+        )
+        val geminiDevV1Beta = DirectGeminiEndpoint(
+            name = "GeminiDev-v1beta",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/models",
+            useRoleUser = false
+        )
+        return if (apiKey.startsWith("AQ.", ignoreCase = true)) {
+            listOf(vertexV1, vertexV1Beta1, geminiDevV1Beta)
+        } else {
+            listOf(geminiDevV1Beta, vertexV1)
+        }
+    }
+
+    private fun isEndpointAuthRejection(statusCode: Int, message: String): Boolean {
+        val lower = message.lowercase()
+        return statusCode == 401 ||
+            statusCode == 403 ||
+            "api key not valid" in lower ||
+            "api_key_invalid" in lower ||
+            "unauthenticated" in lower ||
+            "permission_denied" in lower
+    }
+
     private suspend fun generateImageWithResilientFallback(
         promptToUse: String,
         apiKey: String,
         refBitmap: Bitmap?,
-        hasFirebase: Boolean
+        hasFirebase: Boolean,
+        backendSession: PrivateApiClient.BackendAiSession? = null
     ): Bitmap {
+        var proxyErr: Exception? = null
+        if (backendSession != null) {
+            try {
+                val imgBytes = PrivateApiClient.generateAiImageViaProxy(
+                    session = backendSession,
+                    prompt = promptToUse,
+                    referenceImageBase64 = encodeBitmapJpegBase64(refBitmap)
+                )
+                val decoded = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
+                if (decoded != null) return decoded
+                throw IllegalStateException("Gagal mendekode gambar dari proxy AI server.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isProxyRateLimitError(e)) throw e
+                proxyErr = e
+                Log.w(TAG, "Backend AI image proxy failed, checking local fallback", e)
+            }
+        }
+
         if (apiKey.isNotEmpty()) {
             return try {
                 generateImageViaDirectGeminiApi(promptToUse, apiKey, refBitmap)
             } catch (e: CancellationException) {
                 throw e
             } catch (directErr: Exception) {
-                val msg = fullErrorChainMessage(directErr).lowercase()
-                val isAuthInvalid = AUTH_ABORT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
-                    "api key not valid" in msg ||
-                    "api_key_invalid" in msg
-                if (!isAuthInvalid && hasFirebase) {
-                    Log.w(TAG, "Direct Gemini image generation failed, trying Firebase AI fallback", directErr)
+                if (hasFirebase) {
+                    Log.w(TAG, "Direct Gemini/Vertex image generation failed, trying Firebase AI fallback", directErr)
                     runCatching { generateBitmapViaFirebaseAi(promptToUse, refBitmap) }
                         .getOrElse { throw directErr }
                 } else {
@@ -650,7 +793,16 @@ class AiProductGenerator(private val context: Context) {
                 }
             }
         }
-        return generateBitmapViaFirebaseAi(promptToUse, refBitmap)
+        if (hasFirebase) {
+            return try {
+                generateBitmapViaFirebaseAi(promptToUse, refBitmap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (fbErr: Exception) {
+                throw proxyErr ?: fbErr
+            }
+        }
+        throw proxyErr ?: IllegalStateException("Tidak ada penyedia pembuatan foto AI yang tersedia.")
     }
 
     private fun generateJsonViaDirectGeminiRest(
@@ -662,63 +814,72 @@ class AiProductGenerator(private val context: Context) {
         val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
         var lastError: Exception? = null
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val endpoints = buildDirectEndpoints(apiKey)
 
-        for (modelId in models) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
-                val partsArr = JSONArray()
-                if (referenceBitmap != null) {
-                    val refBaos = ByteArrayOutputStream()
-                    referenceBitmap.compress(Bitmap.CompressFormat.JPEG, 85, refBaos)
-                    val refB64 = Base64.encodeToString(refBaos.toByteArray(), Base64.NO_WRAP)
-                    partsArr.put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject().apply {
-                                put("mimeType", "image/jpeg")
-                                put("data", refB64)
-                            }
+        for (endpoint in endpoints) {
+            var endpointAuthRejected = false
+            for (modelId in models) {
+                try {
+                    val url = "${endpoint.baseUrl}/$modelId:generateContent"
+                    val partsArr = JSONArray()
+                    if (referenceBitmap != null) {
+                        val refBaos = ByteArrayOutputStream()
+                        referenceBitmap.compress(Bitmap.CompressFormat.JPEG, 85, refBaos)
+                        val refB64 = Base64.encodeToString(refBaos.toByteArray(), Base64.NO_WRAP)
+                        partsArr.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().apply {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", refB64)
+                                }
+                            )
                         )
-                    )
-                }
-                partsArr.put(JSONObject().put("text", instruction))
-
-                val payload = JSONObject().apply {
-                    put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
-                    put("generationConfig", JSONObject().apply {
-                        put("responseMimeType", "application/json")
-                        put("temperature", 0.4)
-                        put("maxOutputTokens", maxTokens)
-                    })
-                }.toString()
-
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toRequestBody(jsonMediaType))
-                    .build()
-
-                httpClient.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
-                        throw IllegalStateException("HTTP ${response.code}: $msg")
                     }
-                    val root = JSONObject(bodyStr)
-                    val text = root.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        .orEmpty()
-                        .trim()
-                    if (text.isNotBlank()) return text
+                    partsArr.put(JSONObject().put("text", instruction))
+
+                    val contentObj = JSONObject().apply {
+                        if (endpoint.useRoleUser) put("role", "user")
+                        put("parts", partsArr)
+                    }
+                    val payload = JSONObject().apply {
+                        put("contents", JSONArray().put(contentObj))
+                        put("generationConfig", JSONObject().apply {
+                            put("responseMimeType", "application/json")
+                            put("temperature", 0.4)
+                            put("maxOutputTokens", maxTokens)
+                        })
+                    }.toString()
+
+                    val request = Request.Builder()
+                        .url(url)
+                        .addHeader("x-goog-api-key", apiKey)
+                        .post(payload.toRequestBody(jsonMediaType))
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
+                            endpointAuthRejected = isEndpointAuthRejection(response.code, msg)
+                            throw IllegalStateException("HTTP ${response.code}: $msg")
+                        }
+                        val root = JSONObject(bodyStr)
+                        val text = root.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text")
+                            .orEmpty()
+                            .trim()
+                        if (text.isNotBlank()) return text
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "Direct JSON generation (${endpoint.name}/$modelId) failed, trying next", e)
+                    if (endpointAuthRejected) break
                 }
-            } catch (e: Exception) {
-                lastError = e
-                val msg = e.message.orEmpty()
-                if (AUTH_ABORT_HTTP_STATUS_REGEX.containsMatchIn(msg)) throw e
-                Log.w(TAG, "Direct JSON generation ($modelId) failed, trying next model", e)
             }
         }
         throw lastError ?: IllegalStateException("Gagal membuat detail produk AI dengan Gemini REST.")
@@ -727,7 +888,8 @@ class AiProductGenerator(private val context: Context) {
     private suspend fun translateProductNameToEnglishVisualPrompt(
         productName: String,
         category: String,
-        forceDirectRestOnly: Boolean = false
+        forceDirectRestOnly: Boolean = false,
+        backendSession: PrivateApiClient.BackendAiSession? = null
     ): String {
         val instruction = buildString {
             append("Translate this Indonesian POS product name into a concise English visual description ")
@@ -740,7 +902,19 @@ class AiProductGenerator(private val context: Context) {
         }
         val apiKey = directApiKey
         val translated = runCatching {
+            val fromProxy = if (backendSession != null) {
+                runCatching {
+                    PrivateApiClient.generateAiJsonViaProxy(
+                        session = backendSession,
+                        instruction = instruction,
+                        maxOutputTokens = 80,
+                        temperature = 0.3,
+                        responseMimeType = "text/plain"
+                    )
+                }.getOrNull().orEmpty()
+            } else ""
             when {
+                fromProxy.isNotBlank() -> fromProxy
                 apiKey.isNotEmpty() -> translateViaDirectGeminiRest(instruction, apiKey)
                 !forceDirectRestOnly && isFirebaseInitialized() -> {
                     runWithFallback(
@@ -775,48 +949,53 @@ class AiProductGenerator(private val context: Context) {
         val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
         var lastError: Exception? = null
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val endpoints = buildDirectEndpoints(apiKey)
 
-        for (modelId in models) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
-                val payload = JSONObject().apply {
-                    put("contents", JSONArray().put(
-                        JSONObject().put("parts", JSONArray().put(
-                            JSONObject().put("text", instruction)
-                        ))
-                    ))
-                    put("generationConfig", JSONObject().apply {
-                        put("temperature", 0.3)
-                        put("maxOutputTokens", 80)
-                    })
-                }.toString()
-
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toRequestBody(jsonMediaType))
-                    .build()
-
-                httpClient.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
-                        throw IllegalStateException("HTTP ${response.code}: $msg")
+        for (endpoint in endpoints) {
+            for (modelId in models) {
+                var endpointAuthRejected = false
+                try {
+                    val url = "${endpoint.baseUrl}/$modelId:generateContent"
+                    val contentObj = JSONObject().apply {
+                        if (endpoint.useRoleUser) put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", instruction)))
                     }
-                    val root = JSONObject(bodyStr)
-                    val text = root.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        .orEmpty()
-                        .trim()
-                    if (text.isNotBlank()) return text
+                    val payload = JSONObject().apply {
+                        put("contents", JSONArray().put(contentObj))
+                        put("generationConfig", JSONObject().apply {
+                            put("temperature", 0.3)
+                            put("maxOutputTokens", 80)
+                        })
+                    }.toString()
+
+                    val request = Request.Builder()
+                        .url(url)
+                        .addHeader("x-goog-api-key", apiKey)
+                        .post(payload.toRequestBody(jsonMediaType))
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
+                            endpointAuthRejected = isEndpointAuthRejection(response.code, msg)
+                            throw IllegalStateException("HTTP ${response.code}: $msg")
+                        }
+                        val root = JSONObject(bodyStr)
+                        val text = root.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text")
+                            .orEmpty()
+                            .trim()
+                        if (text.isNotBlank()) return text
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    if (endpointAuthRejected) break
                 }
-            } catch (e: Exception) {
-                lastError = e
-                val msg = e.message.orEmpty()
-                if (AUTH_ABORT_HTTP_STATUS_REGEX.containsMatchIn(msg)) throw e
             }
         }
         throw lastError ?: IllegalStateException("Gagal menerjemahkan nama produk dengan Gemini.")
@@ -836,97 +1015,51 @@ class AiProductGenerator(private val context: Context) {
             Base64.encodeToString(refBaos.toByteArray(), Base64.NO_WRAP)
         }
 
-        // 1. Prioritize Gemini native image generation models (work with standard AI Studio GEMINI_API_KEY)
+        // Prioritize Gemini native image generation models across both Vertex AI Express (AQ. keys)
+        // and Gemini Developer API (AIza keys) using the x-goog-api-key header.
         val geminiImageAttempts = listOf(
             "gemini-2.5-flash-image" to listOf("TEXT", "IMAGE"),
             "gemini-2.5-flash-image" to listOf("IMAGE"),
             "gemini-3.1-flash-image-preview" to listOf("TEXT", "IMAGE"),
+            "gemini-3-pro-image-preview" to listOf("TEXT", "IMAGE"),
             "gemini-2.0-flash-exp-image-generation" to listOf("TEXT", "IMAGE")
         )
 
-        for ((modelId, modalities) in geminiImageAttempts) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
-                val partsArr = JSONArray()
-                if (refB64 != null) {
-                    partsArr.put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject().apply {
-                                put("mimeType", "image/jpeg")
-                                put("data", refB64)
-                            }
-                        )
-                    )
-                }
-                partsArr.put(JSONObject().put("text", prompt))
-
-                val modalitiesJson = JSONArray().apply { modalities.forEach { put(it) } }
-                val payload = JSONObject().apply {
-                    put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
-                    put("generationConfig", JSONObject().apply {
-                        put("responseModalities", modalitiesJson)
-                    })
-                }.toString()
-
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toRequestBody(jsonMediaType))
-                    .build()
-
-                httpClient.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
-                        throw IllegalStateException("HTTP ${response.code}: $msg")
-                    }
-                    val root = JSONObject(bodyStr)
-                    val resParts = root.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                    if (resParts != null) {
-                        for (i in 0 until resParts.length()) {
-                            val partObj = resParts.optJSONObject(i) ?: continue
-                            val inlineObj = partObj.optJSONObject("inlineData")
-                                ?: partObj.optJSONObject("inline_data")
-                                ?: continue
-                            val b64 = inlineObj.optString("data").orEmpty()
-                            if (b64.isNotBlank()) {
-                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                if (bmp != null) return bmp
-                            }
-                        }
-                    }
-                    throw IllegalStateException("Model $modelId tidak mengembalikan data foto.")
-                }
-            } catch (e: Exception) {
-                lastError = e
-                val lower = e.message.orEmpty().lowercase()
-                if ("api key not valid" in lower || "api_key_invalid" in lower || AUTH_ABORT_HTTP_STATUS_REGEX.containsMatchIn(lower)) {
-                    throw e
-                }
-                Log.w(TAG, "Direct Gemini image ($modelId, modalities=$modalities) failed, trying next model", e)
-            }
-        }
-
-        // 2. Fallback to Imagen predict endpoint (text-to-image only)
-        if (referenceBitmap == null) {
-            val imagenModels = listOf("imagen-3.0-generate-002", "imagen-4.0-generate-001")
-            for (modelId in imagenModels) {
+        val endpoints = buildDirectEndpoints(apiKey)
+        for (endpoint in endpoints) {
+            var endpointAuthRejected = false
+            for ((modelId, modalities) in geminiImageAttempts) {
                 try {
-                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:predict?key=$apiKey"
+                    val url = "${endpoint.baseUrl}/$modelId:generateContent"
+                    val partsArr = JSONArray()
+                    if (refB64 != null) {
+                        partsArr.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().apply {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", refB64)
+                                }
+                            )
+                        )
+                    }
+                    partsArr.put(JSONObject().put("text", prompt))
+
+                    val contentObj = JSONObject().apply {
+                        if (endpoint.useRoleUser) put("role", "user")
+                        put("parts", partsArr)
+                    }
+                    val modalitiesJson = JSONArray().apply { modalities.forEach { put(it) } }
                     val payload = JSONObject().apply {
-                        put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                        put("parameters", JSONObject().apply {
-                            put("sampleCount", 1)
-                            put("aspectRatio", "1:1")
+                        put("contents", JSONArray().put(contentObj))
+                        put("generationConfig", JSONObject().apply {
+                            put("responseModalities", modalitiesJson)
                         })
                     }.toString()
 
                     val request = Request.Builder()
                         .url(url)
+                        .addHeader("x-goog-api-key", apiKey)
                         .post(payload.toRequestBody(jsonMediaType))
                         .build()
 
@@ -934,29 +1067,87 @@ class AiProductGenerator(private val context: Context) {
                         val bodyStr = response.body?.string().orEmpty()
                         if (!response.isSuccessful) {
                             val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
+                            endpointAuthRejected = isEndpointAuthRejection(response.code, msg)
                             throw IllegalStateException("HTTP ${response.code}: $msg")
                         }
                         val root = JSONObject(bodyStr)
-                        val b64 = root.optJSONArray("predictions")
+                        val resParts = root.optJSONArray("candidates")
                             ?.optJSONObject(0)
-                            ?.optString("bytesBase64Encoded")
-                            .orEmpty()
-                        if (b64.isBlank()) {
-                            throw IllegalStateException("Imagen tidak mengembalikan bytesBase64Encoded.")
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        if (resParts != null) {
+                            for (i in 0 until resParts.length()) {
+                                val partObj = resParts.optJSONObject(i) ?: continue
+                                val inlineObj = partObj.optJSONObject("inlineData")
+                                    ?: partObj.optJSONObject("inline_data")
+                                    ?: continue
+                                val b64 = inlineObj.optString("data").orEmpty()
+                                if (b64.isNotBlank()) {
+                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    if (bmp != null) return bmp
+                                }
+                            }
                         }
-                        val decodedBytes = Base64.decode(b64, Base64.DEFAULT)
-                        val bmp = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
-                            ?: throw IllegalStateException("Gagal mendekode gambar dari Imagen.")
-                        return bmp
+                        throw IllegalStateException("Model $modelId tidak mengembalikan data foto.")
                     }
                 } catch (e: Exception) {
-                    if (lastError == null) lastError = e
-                    Log.w(TAG, "Direct Imagen ($modelId) failed, trying next model", e)
+                    lastError = e
+                    Log.w(TAG, "Direct Gemini image (${endpoint.name}/$modelId, modalities=$modalities) failed", e)
+                    if (endpointAuthRejected) break
+                }
+            }
+
+            // Fallback to Imagen predict endpoint on endpoints that didn't reject auth
+            if (referenceBitmap == null && !endpointAuthRejected) {
+                val imagenModels = listOf("imagen-3.0-generate-002", "imagen-4.0-generate-001")
+                for (modelId in imagenModels) {
+                    try {
+                        val url = "${endpoint.baseUrl}/$modelId:predict"
+                        val payload = JSONObject().apply {
+                            put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                            put("parameters", JSONObject().apply {
+                                put("sampleCount", 1)
+                                put("aspectRatio", "1:1")
+                            })
+                        }.toString()
+
+                        val request = Request.Builder()
+                            .url(url)
+                            .addHeader("x-goog-api-key", apiKey)
+                            .post(payload.toRequestBody(jsonMediaType))
+                            .build()
+
+                        httpClient.newCall(request).execute().use { response ->
+                            val bodyStr = response.body?.string().orEmpty()
+                            if (!response.isSuccessful) {
+                                val msg = extractGoogleApiErrorMessage(response.code, bodyStr)
+                                endpointAuthRejected = isEndpointAuthRejection(response.code, msg)
+                                throw IllegalStateException("HTTP ${response.code}: $msg")
+                            }
+                            val root = JSONObject(bodyStr)
+                            val b64 = root.optJSONArray("predictions")
+                                ?.optJSONObject(0)
+                                ?.optString("bytesBase64Encoded")
+                                .orEmpty()
+                            if (b64.isBlank()) {
+                                throw IllegalStateException("Imagen tidak mengembalikan bytesBase64Encoded.")
+                            }
+                            val decodedBytes = Base64.decode(b64, Base64.DEFAULT)
+                            val bmp = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
+                                ?: throw IllegalStateException("Gagal mendekode gambar dari Imagen.")
+                            return bmp
+                        }
+                    } catch (e: Exception) {
+                        if (lastError == null) lastError = e
+                        Log.w(TAG, "Direct Imagen (${endpoint.name}/$modelId) failed", e)
+                        if (endpointAuthRejected) break
+                    }
                 }
             }
         }
 
-        throw lastError ?: IllegalStateException("Gagal membuat foto produk dengan Gemini API.")
+        throw lastError ?: IllegalStateException("Gagal membuat foto produk dengan Gemini / Vertex AI API.")
     }
 
     private fun extractGoogleApiErrorMessage(statusCode: Int, rawBody: String): String {

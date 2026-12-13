@@ -149,7 +149,20 @@ class KasirViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionPrefs = SessionPreferences(context)
     private val db = KasirDatabase.getInstance(context)
     private val networkMonitor = NetworkConnectivityMonitor(context)
-    private val aiProductGenerator by lazy { AiProductGenerator(context) }
+    private val aiProductGenerator by lazy {
+        AiProductGenerator(context) {
+            val sess = sessionState.value
+            if (!sess.isCloudDatabase) return@AiProductGenerator null
+            val baseUrl = sessionPrefs.getApiBaseUrl().ifBlank { sess.apiBaseUrl }
+            val token = sessionPrefs.getAuthToken()
+            if (baseUrl.isBlank() || token.isBlank()) return@AiProductGenerator null
+            com.example.data.remote.PrivateApiClient.BackendAiSession(
+                baseUrl = baseUrl,
+                authToken = token,
+                clientKey = sessionPrefs.getApiClientKey()
+            )
+        }
+    }
     private suspend fun resolveCoinServerConfig(): com.example.domain.model.CoinServerConfig {
         return com.example.domain.model.CoinServerConfig()
     }
